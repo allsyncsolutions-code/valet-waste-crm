@@ -152,6 +152,13 @@ export default function App({ user, onSignOut }) {
     setInvoiceFocus({ id: invoiceId, tick: Date.now() })
     go('invoices')
   }
+  // Cross-view: open the Invoices board filtered (e.g. dashboard's draft
+  // banner → straight to the drafts list, all dates).
+  const [invoiceListFocus, setInvoiceListFocus] = useState(null) // { filter, tick }
+  function openInvoiceList({ filter } = {}) {
+    setInvoiceListFocus({ filter: filter || 'all', tick: Date.now() })
+    go('invoices')
+  }
 
   // AI dock
   const [aiOpen, setAiOpen] = useState(!isMobile)
@@ -370,7 +377,7 @@ export default function App({ user, onSignOut }) {
   }
 
   // bag passed to views
-  const app = { activeLine, activeLineObj, go, openAssistant, askAi, runAi, isMobile, isTablet, user, newPickupTick, openClient, clientFocus, routesMode, setRoutesMode, openInvoiceFor, invoicePrefill, openInvoice, invoiceFocus }
+  const app = { activeLine, activeLineObj, go, openAssistant, askAi, runAi, isMobile, isTablet, user, newPickupTick, openClient, clientFocus, routesMode, setRoutesMode, openInvoiceFor, invoicePrefill, openInvoice, invoiceFocus, openInvoiceList, invoiceListFocus }
 
   const views = {
     dashboard: <Dashboard app={app} />,

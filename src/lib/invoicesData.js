@@ -55,17 +55,25 @@ const dstr = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '
 
 export function presetRange(preset, now = new Date()) {
   const mStart = new Date(now.getFullYear(), now.getMonth(), 1)
+  const mEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0)
   const qFirstMonth = Math.floor(now.getMonth() / 3) * 3
   const qStart = new Date(now.getFullYear(), qFirstMonth, 1)
+  const qEnd = new Date(now.getFullYear(), qFirstMonth + 3, 0)
   const lastQEnd = new Date(now.getFullYear(), qFirstMonth, 0)
   const lastQStart = new Date(lastQEnd.getFullYear(), lastQEnd.getMonth() - 2, 1)
+  const yEnd = new Date(now.getFullYear(), 11, 31)
   switch (preset) {
-    case 'thisMonth': return [dstr(mStart), dstr(now)]
+    // "This month/quarter/year" span the WHOLE period, not month-to-date:
+    // draft invoices are often dated month-end (e.g. 11-30 for the month's
+    // billing run), and a to=today window silently hid them from the list
+    // while the dashboard draft banner counts them regardless (Randy's
+    // "82 on the dashboard, can't pull them up on Invoicing" report).
+    case 'thisMonth': return [dstr(mStart), dstr(mEnd)]
     case 'lastMonth': return [dstr(new Date(now.getFullYear(), now.getMonth() - 1, 1)), dstr(new Date(now.getFullYear(), now.getMonth(), 0))]
     case 'last30': return [dstr(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30)), dstr(now)]
-    case 'thisQuarter': return [dstr(qStart), dstr(now)]
+    case 'thisQuarter': return [dstr(qStart), dstr(qEnd)]
     case 'lastQuarter': return [dstr(lastQStart), dstr(lastQEnd)]
-    case 'thisYear': return [dstr(new Date(now.getFullYear(), 0, 1)), dstr(now)]
+    case 'thisYear': return [dstr(new Date(now.getFullYear(), 0, 1)), dstr(yEnd)]
     case 'lastYear': return [dstr(new Date(now.getFullYear() - 1, 0, 1)), dstr(new Date(now.getFullYear() - 1, 11, 31))]
     default: return ['', '']
   }

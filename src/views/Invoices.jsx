@@ -487,6 +487,20 @@ export default function Invoices({ app }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app.invoiceFocus])
 
+  // Deep-link from the dashboard draft banner: land on the DRAFTS list with
+  // all dates (the banner counts drafts regardless of date range, so the
+  // list must not hide any behind the saved date preset).
+  useEffect(() => {
+    const f = app.invoiceListFocus
+    if (!f) return
+    setBoard('invoices')
+    setSearch('')
+    if (f.filter && f.filter !== 'all') setFilter(f.filter)
+    setLineFilter('all')
+    setDatePresetRaw('all') // session-only — don't clobber the saved preference
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [app.invoiceListFocus])
+
   if (board === 'billing') {
     return (
       <div style={{ maxWidth: 1240, margin: '0 auto' }}>
