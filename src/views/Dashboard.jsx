@@ -312,7 +312,7 @@ export default function Dashboard({ app }) {
           </div>
 
           {stats.drafts > 0 && (
-            <div onClick={() => go('invoices')} style={{ marginTop: 16, display: 'flex', alignItems: 'center', gap: 11, background: '#fff7e9', border: '1px solid #f0dcb0', borderRadius: 12, padding: '13px 16px', cursor: 'pointer' }}>
+            <div onClick={() => app.openInvoiceList({ filter: 'draft' })} style={{ marginTop: 16, display: 'flex', alignItems: 'center', gap: 11, background: '#fff7e9', border: '1px solid #f0dcb0', borderRadius: 12, padding: '13px 16px', cursor: 'pointer' }}>
               <div style={{ width: 30, height: 30, borderRadius: 8, background: '#f6e3b8', color: '#8a6320', display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none', fontWeight: 700 }}>{stats.drafts}</div>
               <div style={{ flex: 1, fontSize: 13, color: '#8a6320' }}>You have {stats.drafts} draft invoice{stats.drafts > 1 ? 's' : ''} not sent yet.</div>
               <div style={{ fontSize: 12.5, fontWeight: 600, color: '#8a6320' }}>Review →</div>
