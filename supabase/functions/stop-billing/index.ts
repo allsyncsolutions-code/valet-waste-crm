@@ -7,6 +7,15 @@
 // only ever land on one line item — check-in AND check-out popups can both
 // say yes safely.
 //
+// CUTOFF: bills ONLY stops whose route date is on/after
+// app_settings.stop_billing_from (YYYY-MM-DD). Unset → bills nobody. Added
+// 2026-11-29 after discovering the auto-bill hook had never been wired into
+// the mobile Routes completion flow (only MyDay, which drivers don't use) —
+// November 2026 and earlier are hand-built in the CRM and must not receive
+// auto-lines, and the per-visit format needs owner sign-off before it bills
+// (December 2026 has five Tuesdays/Wednesdays, which per-visit lines would
+// charge as a 5th week — a billing model the business doesn't use).
+//
 // Two shapes:
 //  • ONE-TIME stop (route_stops.job_price / job_title set — junk removal etc.
 //    added via Plan Routes): creates a fresh single-line draft invoice for the
@@ -110,6 +119,17 @@ async function draftStopLine(stopId: string, byName?: string | null) {
   if (!stop) return { ok: false, error: "stop_not_found" }
   const prop = stop.properties || {}
   if (!prop.customer_id) return { ok: false, error: "no_customer", detail: "This stop isn't tied to a customer." }
+
+  // Billing cutoff (owner decision 2026-11-29): only bill stops whose route
+  // date is on/after app_settings.stop_billing_from. The hand-built months
+  // (November 2026 and earlier) must never receive auto-lines, and the
+  // per-visit format needs owner sign-off before it bills anyone (December
+  // has 5 Tue/Wed — per-visit lines would charge a 5th week the business
+  // doesn't charge). Setting absent/blank → bill nobody (safe default).
+  const from = String((await sbGet("app_settings?id=eq.1&select=stop_billing_from"))[0]?.stop_billing_from || "").slice(0, 10)
+  if (!from) return { ok: true, skipped: "billing_disabled", detail: "Auto-billing is off until stop_billing_from is set in app_settings." }
+  const stopDate = String(stop.routes?.service_date || "").slice(0, 10)
+  if (!stopDate || stopDate < from) return { ok: true, skipped: "before_cutoff", detail: `Stop dated ${stopDate || "?"} is before the billing start date (${from}).` }
 
   // Idempotency guard — the unique index would reject anyway; check first for
   // a clean message.
