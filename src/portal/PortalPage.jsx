@@ -959,7 +959,7 @@ function PaymentsTab({ data, token, preview, onChanged, setNotice }) {
                 <div ref={formRef}>
                   <div key={formKey} id="run-form" style={{ minHeight: 64, marginBottom: 4 }} />
                 </div>
-                {!runnerReady && <div style={{ color: '#9aa69e', fontSize: 12.5, padding: '0 2px 8px' }}>Loading secure card form…</div>}
+                {!runnerReady && <div style={{ color: '#9aa69e', fontSize: 12.5, padding: '0 2px 8px' }}>{preview ? 'Preview only — the secure card form loads just for the real customer, not in admin preview.' : 'Loading secure card form…'}</div>}
                 <label style={{ display: 'block', fontSize: 12, color: '#5d6b63', fontWeight: 600, marginTop: 8, marginBottom: 5 }}>
                   Billing ZIP
                   <input
@@ -1230,7 +1230,7 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
             <div ref={formRef}>
               <div key={`${formKey}-${method}`} id="run-pay-form" style={{ minHeight: 64, marginBottom: 4 }} />
             </div>
-            {!runnerReady && <div style={{ color: '#9aa69e', fontSize: 12.5, padding: '0 2px 8px' }}>Loading secure card form…</div>}
+            {!runnerReady && <div style={{ color: '#9aa69e', fontSize: 12.5, padding: '0 2px 8px' }}>{preview ? 'Preview only — the secure card form loads just for the real customer, not in admin preview.' : 'Loading secure card form…'}</div>}
           </>
         )}
         {method === 'card' && (
