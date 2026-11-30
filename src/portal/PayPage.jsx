@@ -30,6 +30,18 @@ async function portalApi(body) {
   return data
 }
 
+// Fire-and-forget: report a pay-form failure (Runner.js form failed to load or
+// tokenization rejected the details — i.e. BEFORE any charge attempt) so staff
+// can diagnose "it wouldn't let me pay" reports from the activity log instead
+// of guessing. Never blocks the UI. The payments fn's log_pay_event action
+// writes one capped activity_log row, best-effort.
+function reportPayFailure(invoiceId, method, stage, error) {
+  if (!invoiceId) return
+  supabase.functions.invoke('payments', {
+    body: { action: 'log_pay_event', invoice_id: String(invoiceId), method, stage, error: String(error || '').slice(0, 500) },
+  }).catch(() => {})
+}
+
 export default function PayPage({ slug, invoiceId }) {
   const [info, setInfo] = useState(null)
   const [loadErr, setLoadErr] = useState('')
@@ -73,7 +85,11 @@ export default function PayPage({ slug, invoiceId }) {
         method,
       })
       setRunnerReady(true)
-    }).catch((e) => setErr(e.message || String(e)))
+    }).catch((e) => {
+      const m = e.message || String(e)
+      reportPayFailure(info?.invoice?.id, method, 'form_load', m)
+      setErr(m)
+    })
     return () => { cancelled = true; runnerRef.current = null }
   }, [payable, payment.publicKey, payment.mid, payment.env, formKey, method])
 
@@ -99,10 +115,12 @@ export default function PayPage({ slug, invoiceId }) {
       const tokErr = tokenizeError(t)
       if (tokErr) {
         console.warn('[pay] tokenize error:', tokErr)
-        throw new Error(`The card details couldn't be verified: ${tokErr}. Please re-check the number and try again.`)
+        reportPayFailure(inv?.id, method, 'tokenize', tokErr)
+        throw new Error(`The ${isAch ? 'bank account' : 'card'} details couldn't be verified: ${tokErr}. Please re-check and try again.`)
       }
       if (!t || (!t.account_token && !t.token)) {
         console.warn('[pay] empty tokenize response:', t)
+        reportPayFailure(inv?.id, method, 'tokenize_empty', JSON.stringify(t))
         throw new Error(isAch
           ? "We couldn't read the bank account details. Please re-enter them and try again."
           : "We couldn't read the card details. Please re-enter your card information and try again.")

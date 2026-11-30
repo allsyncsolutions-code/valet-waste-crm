@@ -10,6 +10,13 @@
 //   status                          → { connected, mid, env }
 //   save_credentials {mid, public_key, refresh_token, env, webhook_secret?}
 //                                   → stores merchant creds in app_settings
+//   log_pay_event {invoice_id, method, stage, error}
+//                                   → anon-ok, best-effort activity_log row for
+//                                     pay-form failures that happen BEFORE any
+//                                     charge attempt (Runner.js form failed to
+//                                     load, or tokenization rejected the bank /
+//                                     card details). Without this those
+//                                     failures are invisible server-side.
 //   payment_url {invoice_id, origin}→ mints/stores the portal pay link for an
 //                                     invoice, returns { url }; marks the
 //                                     invoice 'sent' the first time.
@@ -902,6 +909,34 @@ Deno.serve(async (req) => {
       const inv = (await sbGet(`invoices?id=eq.${enc(String(body.invoice_id))}&select=id,status,viewed_at`))[0]
       if (inv && !inv.viewed_at && inv.status !== "void") {
         await sbPatch(`invoices?id=eq.${inv.id}`, { viewed_at: new Date().toISOString() })
+      }
+      return json({ ok: true })
+    }
+
+    if (action === "log_pay_event") {
+      // Stamped by the public pay pages when the Runner.js form fails BEFORE a
+      // charge is attempted (form never loaded, or tokenization rejected the
+      // bank/card details). These failures otherwise leave no trace: the
+      // customer sees an error and gives up, and nothing reaches Run or the
+      // invoice. Anon-ok like invoice_viewed; write is one capped activity_log
+      // row, best-effort.
+      const invoiceId = String(body.invoice_id || "")
+      const method = body.method === "ach" ? "ach" : "card"
+      const stage = String(body.stage || "").slice(0, 40)
+      const errText = String(body.error || "").slice(0, 500)
+      if (invoiceId) {
+        try {
+          const inv = (await sbGet(`invoices?id=eq.${enc(invoiceId)}&select=id,number,status`))[0]
+          const label = method === "ach" ? "Bank (ACH)" : "Card"
+          await sbPost("activity_log", {
+            type: "payment_failed",
+            actor: "Customer (portal)",
+            summary: `${label} pay form failed for ${inv?.number || "invoice"} (${stage}) — ${errText}`,
+            entity_type: "invoice",
+            entity_id: invoiceId,
+            meta: { method, stage, error: errText },
+          })
+        } catch (_e) { /* logging is best-effort */ }
       }
       return json({ ok: true })
     }
