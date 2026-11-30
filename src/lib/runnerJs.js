@@ -71,6 +71,15 @@ export function tokenizeError(res) {
 // (496647545888). The ACH branch in initRunnerForm + the charge_invoice 'ach'
 // path were built earlier and validated in the Oct/Nov UAT against
 // BCX202416963973 (4/4 Solution Script cases Approved).
+//
+// TEMPORARILY UNAVAILABLE 2026-11-30: Runner.js renders card-vs-bank purely
+// from the tokenization ACCOUNT'S GATEWAY PRODUCT (fetched per public key +
+// MID) — there is no method switch in the library. Our production account
+// resolves to "Card Connect" only (verified via /api/v1/accounts/show_by_token),
+// so the ACH tab rendered a CARD form and no bank payment ever worked. Until
+// Run enables the IStream/Fiserv-ACH product on this MID, both pay screens
+// skip Runner init for method 'ach' and show a "temporarily unavailable"
+// notice instead. Flip those guards back when Run confirms enablement.
 export const ACH_ENABLED = true
 
 // Init a Runner.js form for the requested method. 'card' renders the usual
