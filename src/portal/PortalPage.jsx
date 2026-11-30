@@ -1089,6 +1089,11 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
   }, [inv?.id])
 
   useEffect(() => {
+    // ACH is TEMPORARILY UNAVAILABLE: Run has not enabled the bank-account
+    // (IStream) product on our production tokenization account, so Runner.js
+    // renders a CARD form even under the ACH tab. Show the notice below
+    // instead of initializing any form until Run enables it (2026-11-30).
+    if (method === 'ach') { runnerRef.current = null; setRunnerReady(false); return }
     if (preview || !payment.available || !payment.publicKey || !formRef.current) return
     let cancelled = false
     loadRunner().then((Runner) => {
@@ -1214,16 +1219,19 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
           ))}
         </div>
         <div style={{ fontWeight: 700, fontSize: 14.5, marginBottom: 10 }}>{method === 'ach' ? 'Pay from your bank account' : 'Pay with card'}</div>
-        {/* Runner.js owns #run-pay-form's children — React must not render
-            inside it (breaks reconciliation → removeChild crash). */}
-        <div ref={formRef}>
-          <div key={`${formKey}-${method}`} id="run-pay-form" style={{ minHeight: 64, marginBottom: 4 }} />
-        </div>
-        {!runnerReady && <div style={{ color: '#9aa69e', fontSize: 12.5, padding: '0 2px 8px' }}>Loading secure {method === 'ach' ? 'bank' : 'card'} form…</div>}
-        {method === 'ach' && (
-          <div style={{ fontSize: 11.5, color: '#7c8a82', marginTop: 8, lineHeight: 1.5 }}>
-            Money moves directly from your bank account — no card surcharge. Bank payments take 2–3 business days to settle, and the invoice is marked paid right away.
+        {method === 'ach' ? (
+          <div style={{ background: '#faf3e2', border: '1px solid #ecd9a8', color: '#8a6414', borderRadius: 9, padding: '11px 13px', fontSize: 13, lineHeight: 1.55 }}>
+            Bank account (ACH) payments are <b>temporarily unavailable</b> while we finish setting them up. Please pay by card — or contact us and we'll help you pay directly from your bank.
           </div>
+        ) : (
+          <>
+            {/* Runner.js owns #run-pay-form's children — React must not render
+                inside it (breaks reconciliation → removeChild crash). */}
+            <div ref={formRef}>
+              <div key={`${formKey}-${method}`} id="run-pay-form" style={{ minHeight: 64, marginBottom: 4 }} />
+            </div>
+            {!runnerReady && <div style={{ color: '#9aa69e', fontSize: 12.5, padding: '0 2px 8px' }}>Loading secure card form…</div>}
+          </>
         )}
         {method === 'card' && (
           <>
@@ -1248,13 +1256,7 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
             <TipPicker total={inv.total} tip={tip} setTip={setTip} green={GREEN} />
           </>
         )}
-        {method === 'ach' ? (
-          <button
-            disabled={busy || preview || !runnerReady}
-            onClick={pay}
-            style={{ ...btnPrimary, marginTop: 14, padding: '12px 22px', opacity: (busy || preview || !runnerReady) ? 0.55 : 1 }}
-          >{busy ? 'Processing…' : `Pay ${money(inv.total)}`}</button>
-        ) : (
+        {method !== 'ach' &&
           (() => {
             const payBase = Number(inv.total || 0) + Number(tip || 0)
             const payTotal = Math.round(payBase * 103) / 100 // + the 3% credit-card surcharge the gateway adds on top
@@ -1271,11 +1273,9 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
               </>
             )
           })()
-        )}
+        }
         <div style={{ fontSize: 11.5, color: '#9aa69e', marginTop: 10 }}>
-          {method === 'ach'
-            ? 'Bank details are entered in a secure Run Payments form — we never see or store your account number.'
-            : 'Card details are entered in a secure Run Payments form — we never see or store your card number.'}
+          Card details are entered in a secure Run Payments form — we never see or store your card number.
         </div>
       </div>
     </div>
