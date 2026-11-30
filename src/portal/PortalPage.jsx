@@ -1049,6 +1049,18 @@ function PaymentsTab({ data, token, preview, onChanged, setNotice }) {
 }
 
 // ---- Pay an invoice (one-time charge via Runner.js) ------------------------------
+// Fire-and-forget: report a pay-form failure (Runner.js form failed to load or
+// tokenization rejected the details — i.e. BEFORE any charge attempt) so staff
+// can diagnose "it wouldn't let me pay" reports from the activity log instead
+// of guessing. Never blocks the UI. The payments fn's log_pay_event action
+// writes one capped activity_log row, best-effort.
+function reportPayFailure(invoiceId, method, stage, error) {
+  if (!invoiceId) return
+  supabase.functions.invoke('payments', {
+    body: { action: 'log_pay_event', invoice_id: String(invoiceId), method, stage, error: String(error || '').slice(0, 500) },
+  }).catch(() => {})
+}
+
 // Reached from an invoice pay link (/?pay_invoice=<id>) or the Invoices tab's
 // "Pay now". Shows the invoice + a Runner.js card form; on success marks paid.
 function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
@@ -1089,7 +1101,11 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
         method,
       })
       setRunnerReady(true)
-    }).catch((e) => setErr(e.message || String(e)))
+    }).catch((e) => {
+      const m = e.message || String(e)
+      reportPayFailure(inv?.id, method, 'form_load', m)
+      setErr(m)
+    })
     return () => { cancelled = true; runnerRef.current = null }
   }, [preview, payment.available, payment.publicKey, payment.mid, payment.env, formKey, method])
 
@@ -1112,10 +1128,12 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
       const tokErr = tokenizeError(t)
       if (tokErr) {
         console.warn('[portal-pay] tokenize error:', tokErr)
-        throw new Error(`The card details couldn't be verified: ${tokErr}. Please re-check the number and try again.`)
+        reportPayFailure(inv?.id, method, 'tokenize', tokErr)
+        throw new Error(`The ${isAch ? 'bank account' : 'card'} details couldn't be verified: ${tokErr}. Please re-check and try again.`)
       }
       if (!t || (!t.account_token && !t.token)) {
         console.warn('[portal-pay] empty tokenize response:', t)
+        reportPayFailure(inv?.id, method, 'tokenize_empty', JSON.stringify(t))
         throw new Error(isAch
           ? "We couldn't read the bank account details. Please re-enter them and try again."
           : "We couldn't read the card details. Please re-enter your card information and try again.")
