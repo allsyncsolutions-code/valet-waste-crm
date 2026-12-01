@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabaseClient.js'
 import { LEAD_SOURCES, leadSourceLabel } from '../lib/leadSources.js'
+import { paymentMethodLabel } from '../lib/invoicesData.js'
 
 const GREEN = '#1f7a4d'
 const RECENT_MS = 90 * 86400000
@@ -14,6 +15,80 @@ export default function Reports({ app }) {
   const [rows, setRows] = useState(null)
   const [invRows, setInvRows] = useState(null)
   const [err, setErr] = useState('')
+
+  // ---- Revenue section: paid invoices bucketed by month --------------------
+  // One fetch covers the last 13 months; everything below (month picker,
+  // payment-method table, 12-month trend) buckets client-side from it.
+  const [paidRows, setPaidRows] = useState(null) // null = loading
+  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7))
+  useEffect(() => {
+    let cancelled = false
+    setPaidRows(null)
+    const start = new Date()
+    start.setMonth(start.getMonth() - 12)
+    start.setDate(1)
+    supabase
+      .from('invoices')
+      .select('total, tip_amount, paid_at, payment_method, surcharge_amount, customers!inner(business_line)')
+      .eq('status', 'paid')
+      .eq('customers.business_line', line)
+      .gte('paid_at', start.toISOString())
+      .then(({ data, error }) => {
+        if (cancelled) return
+        if (error) console.warn('revenue by month load failed', error)
+        else setPaidRows(data || [])
+      })
+    return () => { cancelled = true }
+  }, [line])
+
+  const monthKey = (d) => String(d || '').slice(0, 7) // ISO prefix, same convention as invoiceInRange
+  const monthOptions = useMemo(() => {
+    const out = []
+    const now = new Date()
+    for (let i = 0; i < 13; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+      const key = monthKey(d.toISOString())
+      out.push({ key, label: d.toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) })
+    }
+    return out
+  }, [])
+  const monthLabel = (key) => monthOptions.find((m) => m.key === key)?.label || key
+
+  const revenue = useMemo(() => {
+    const inMonth = (paidRows || []).filter((r) => monthKey(r.paid_at) === month)
+    let total = 0, surcharges = 0, tips = 0
+    const methods = new Map()
+    for (const r of inMonth) {
+      const amt = Number(r.total || 0) + Number(r.tip_amount || 0)
+      const sur = Number(r.surcharge_amount || 0)
+      total += amt
+      surcharges += sur
+      tips += Number(r.tip_amount || 0)
+      const key = r.payment_method || 'unmarked'
+      const cur = methods.get(key) || { count: 0, total: 0, surcharges: 0 }
+      cur.count++
+      cur.total += amt
+      cur.surcharges += sur
+      methods.set(key, cur)
+    }
+    const methodRows = [...methods.entries()]
+      .map(([k, v]) => ({ key: k, label: k === 'unmarked' ? 'Other / unmarked' : (paymentMethodLabel(k) || k), ...v }))
+      .sort((a, b) => b.total - a.total)
+    // 12-month trend (newest on the right).
+    const trend = monthOptions.slice(0, 12).reverse().map((m) => {
+      let t = 0
+      for (const r of paidRows || []) if (monthKey(r.paid_at) === m.key) t += Number(r.total || 0) + Number(r.tip_amount || 0)
+      return { ...m, total: t }
+    })
+    return {
+      total, surcharges, tips,
+      count: inMonth.length,
+      avg: inMonth.length ? total / inMonth.length : 0,
+      methodRows, trend,
+      byMethodKey: Object.fromEntries(methods.entries()),
+    }
+  }, [paidRows, month, monthOptions])
+  const maxTrend = Math.max(1, ...revenue.trend.map((t) => t.total))
 
   useEffect(() => {
     let cancelled = false
@@ -118,11 +193,83 @@ export default function Reports({ app }) {
     <div style={{ maxWidth: 760, margin: '0 auto', padding: '18px 16px 60px' }}>
       <div style={{ marginBottom: 14 }}>
         <div style={{ fontSize: 19, fontWeight: 800 }}>Reports</div>
-        <div style={{ fontSize: 13, color: '#7c8a82' }}>Where your customers come from — lead sources for the {line} line.</div>
+        <div style={{ fontSize: 13, color: '#7c8a82' }}>Revenue by month, and where your customers come from — for the {line} line.</div>
       </div>
 
       {err && <div style={{ background: '#fdecea', border: '1px solid #f5c6c0', color: '#a02c22', borderRadius: 10, padding: '10px 13px', fontSize: 13.5, marginBottom: 12 }}>{err}</div>}
       {rows === null && !err && <div style={{ color: '#7c8a82', fontSize: 14 }}>Loading…</div>}
+
+      {paidRows !== null && (
+        <div style={{ background: '#fff', borderRadius: 12, padding: '16px 18px', boxShadow: '0 1px 4px rgba(20,30,24,.07)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 800 }}>Revenue</div>
+            <div style={{ fontSize: 12, color: '#9aa69e' }}>money actually collected (paid invoices), incl. tips</div>
+          </div>
+
+          {/* Month picker — last 13 months, newest first */}
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
+            {monthOptions.map((m) => (
+              <span
+                key={m.key}
+                onClick={() => setMonth(m.key)}
+                style={{ fontSize: 11.5, fontWeight: 600, padding: '4px 10px', borderRadius: 7, cursor: 'pointer', border: `1px solid ${month === m.key ? '#1f7a4d' : '#dde2dd'}`, background: month === m.key ? '#e7f1eb' : '#fff', color: month === m.key ? '#1f7a4d' : '#5d6b63' }}
+              >{m.label}</span>
+            ))}
+          </div>
+
+          <div style={{ display: 'flex', gap: 22, flexWrap: 'wrap', marginBottom: 14 }}>
+            <div>
+              <div style={{ fontSize: 24, fontWeight: 800, color: GREEN }}>{money(revenue.total)}</div>
+              <div style={{ fontSize: 12, color: '#7c8a82' }}>collected · {monthLabel(month)}</div>
+            </div>
+            <div>
+              <div style={{ fontSize: 24, fontWeight: 800 }}>{revenue.count}</div>
+              <div style={{ fontSize: 12, color: '#7c8a82' }}>invoices paid</div>
+            </div>
+            <div>
+              <div style={{ fontSize: 24, fontWeight: 800 }}>{money(revenue.avg)}</div>
+              <div style={{ fontSize: 12, color: '#7c8a82' }}>average invoice</div>
+            </div>
+            <div>
+              <div style={{ fontSize: 24, fontWeight: 800 }}>{money(revenue.surcharges)}</div>
+              <div style={{ fontSize: 12, color: '#7c8a82' }}>card surcharges collected</div>
+            </div>
+          </div>
+
+          {/* By payment method */}
+          {revenue.methodRows.length === 0 && <div style={{ color: '#7c8a82', fontSize: 13.5 }}>Nothing collected in {monthLabel(month)} yet.</div>}
+          {revenue.methodRows.map((r) => (
+            <div key={r.key} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 0', borderTop: '1px solid #f1f3f0', fontSize: 13.5 }}>
+              <div style={{ flex: 1 }}>
+                <span style={{ fontWeight: 700 }}>{r.label}</span>
+                <span style={{ color: '#9aa69e' }}> · {r.count} payment{r.count === 1 ? '' : 's'}</span>
+              </div>
+              {r.surcharges > 0 && <span style={{ fontSize: 11.5, color: '#9aa69e' }}>incl. {money(r.surcharges)} surcharges</span>}
+              <div style={{ fontWeight: 800, minWidth: 90, textAlign: 'right' }}>{money(r.total)}</div>
+              <div style={{ fontSize: 11, color: '#9aa69e', minWidth: 38, textAlign: 'right' }}>{Math.round((r.total / Math.max(1, revenue.total)) * 100)}%</div>
+            </div>
+          ))}
+
+          {/* 12-month trend — click a bar to jump that month into the picker */}
+          <div style={{ marginTop: 16 }}>
+            <div style={{ fontSize: 12, color: '#9aa69e', marginBottom: 6 }}>Last 12 months · click a bar to view that month</div>
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, height: 96 }}>
+              {revenue.trend.map((t) => {
+                const isCurrent = t.key === month
+                return (
+                  <div key={t.key} onClick={() => setMonth(t.key)} title={`${t.label}: ${money(t.total)}`} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, minWidth: 0, cursor: 'pointer' }}>
+                    <div style={{ fontSize: 10, fontWeight: 700, color: isCurrent ? GREEN : '#4c5a51' }}>{t.total ? '$' + Math.round(t.total) : ''}</div>
+                    <div style={{ width: '100%', maxWidth: 34, height: 64, display: 'flex', alignItems: 'flex-end' }}>
+                      <div style={{ width: '100%', borderRadius: '4px 4px 0 0', background: isCurrent ? GREEN : '#a9cdb9', height: `${Math.max(t.total > 0 ? 3 : 0, (t.total / maxTrend) * 64)}px` }} />
+                    </div>
+                    <div style={{ fontSize: 10, color: isCurrent ? GREEN : '#9aa69e', whiteSpace: 'nowrap', fontWeight: isCurrent ? 700 : 400 }}>{t.label}</div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {rows !== null && (
         <div style={{ background: '#fff', borderRadius: 12, padding: '16px 18px', boxShadow: '0 1px 4px rgba(20,30,24,.07)' }}>
