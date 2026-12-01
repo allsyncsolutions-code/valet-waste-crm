@@ -218,9 +218,11 @@ type RunSettings = {
   run_api_key?: string | null
   run_api_key_expires_at?: string | null
   run_env?: string | null
+  run_ach_mid?: string | null
+  run_ach_public_key?: string | null
 }
 async function getSettings() {
-  return (await sbGet(`app_settings?id=eq.1&select=company_name,logo_url,company_phone,company_email,company_address,invoice_terms,run_mid,run_public_key,run_refresh_token,run_api_key,run_api_key_expires_at,run_env`))[0] || {}
+  return (await sbGet(`app_settings?id=eq.1&select=company_name,logo_url,company_phone,company_email,company_address,invoice_terms,run_mid,run_public_key,run_refresh_token,run_api_key,run_api_key_expires_at,run_env,run_ach_mid,run_ach_public_key`))[0] || {}
 }
 
 async function runAccessToken(s: RunSettings): Promise<{ token: string; mid: string; env: string }> {
@@ -1062,6 +1064,14 @@ Deno.serve(async (req) => {
           publicKey: settings.run_public_key || null,
           mid: settings.run_mid || null,
           env: settings.run_env || "production",
+          // ACH rail: Runner.js needs the ACH MID + ISV public key to render
+          // the bank-account form (the card key/MID renders a card form even
+          // under the ACH tab). Set once Run activated ACH on 2026-11-30.
+          ach: {
+            available: !!(settings.run_ach_mid && settings.run_ach_public_key),
+            publicKey: settings.run_ach_public_key || null,
+            mid: settings.run_ach_mid || null,
+          },
         },
       })
     }
