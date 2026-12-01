@@ -25,7 +25,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { MONO } from '../data.js'
-import { runBilling } from '../lib/paymentsData.js'
+import { runBilling, listPendingAch, runPendingAch } from '../lib/paymentsData.js'
 import { logActivity } from '../lib/activityData.js'
 import { updateInvoice, mergeInvoiceInto, setInvoiceStatus, loadInvoicePhotos, invoiceTotals } from '../lib/invoicesData.js'
 
@@ -210,6 +210,47 @@ export default function BillingRun({ invoices, loading, app, onChanged, onOpenIn
 
   const FILTERS = [['all', 'All'], ['card', '💳 Card on file'], ['noc', 'No card'], ['viewed', 'Viewed'], ['notviewed', 'Not viewed']]
 
+  // ---- Queued bank (ACH) payments --------------------------------------------
+  // While Run has the WEB entry class disabled on the ACH MID, clients who try
+  // to pay by bank account get their charge parked (Run token only — never raw
+  // bank numbers) instead of a dead-end decline. Staff run the batch here once
+  // Run confirms WEB is live; rows auto-skip invoices paid another way.
+  const [pendingAch, setPendingAch] = useState(null) // null = loading, [] = none
+  const [achBusy, setAchBusy] = useState(false)
+  const [achMsg, setAchMsg] = useState('') // result line after a run
+  useEffect(() => {
+    let live = true
+    listPendingAch().then((rows) => { if (live) setPendingAch(rows) }).catch(() => { if (live) setPendingAch([]) })
+    return () => { live = false }
+  }, [])
+
+  async function runQueuedAch() {
+    if (!pendingAch?.length || achBusy) return
+    const total = pendingAch.reduce((s, r) => s + Number(r.invoice_total ?? r.amount ?? 0), 0)
+    if (!window.confirm(
+      `Charge ${pendingAch.length} queued bank payment${pendingAch.length === 1 ? '' : 's'} now (${money(total)})?\n\n` +
+      `They run one at a time with today's invoice totals. If Run hasn't enabled bank payments yet, they stay queued — nothing is lost.`
+    )) return
+    setAchBusy(true)
+    setAchMsg('')
+    setErr('')
+    try {
+      const r = await runPendingAch()
+      const rows = await listPendingAch().catch(() => [])
+      setPendingAch(rows)
+      setAchMsg(r.still_blocked
+        ? `Run hasn't enabled bank payments yet — ${r.failed} charge${r.failed === 1 ? '' : 's'} declined with the same WEB error and ${r.failed ? 'is' : 'are'} still queued. Try again once Run confirms.`
+        : `Done: ${r.charged} charged, ${r.failed} failed, ${r.skipped} skipped (paid another way).`)
+      logActivity({
+        type: 'billing_run',
+        summary: `Queued bank payments: ${r.charged} charged, ${r.failed} failed, ${r.skipped} skipped${r.still_blocked ? ' (WEB still blocked at Run)' : ''}`,
+        entityType: 'invoice',
+      })
+      onChanged && onChanged()
+    } catch (e) { setErr(e.message || String(e)) }
+    setAchBusy(false)
+  }
+
   return (
     <div>
       {/* summary */}
@@ -227,6 +268,31 @@ export default function BillingRun({ invoices, loading, app, onChanged, onOpenIn
           {running ? `Running… ${progress ? `${progress.processed}/${progress.total}` : ''}` : `⚡ Run billing (${filtered.length})`}
         </button>
       </div>
+
+      {/* queued bank (ACH) payments — parked while Run's WEB entry class is off */}
+      {pendingAch && pendingAch.length > 0 && (
+        <div style={{ marginBottom: 12, background: '#eef4fb', border: '1px solid #c9dcf0', borderRadius: 11, padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12.5 }}>
+          <span style={{ fontSize: 15 }}>🏦</span>
+          <div style={{ flex: 1, minWidth: 200, color: '#20507c' }}>
+            <b>{pendingAch.length} bank payment{pendingAch.length === 1 ? '' : 's'} queued</b> — {money(pendingAch.reduce((s, r) => s + Number(r.invoice_total ?? r.amount ?? 0), 0))} total
+            <span style={{ color: '#6a8cad' }}> · clients entered bank details; charges park here until Run enables bank payments</span>
+            {pendingAch.slice(0, 3).map((r) => (
+              <div key={r.id} style={{ fontSize: 11.5, color: '#6a8cad', marginTop: 2 }}>
+                • {r.number || 'Invoice'} — {r.customer_name || 'Client'} — {money(r.invoice_total ?? r.amount)}{Number(r.attempts) > 0 ? ` · ${r.attempts} attempt${r.attempts === 1 ? '' : 's'}` : ''}
+              </div>
+            ))}
+            {pendingAch.length > 3 && <div style={{ fontSize: 11.5, color: '#6a8cad', marginTop: 2 }}>…and {pendingAch.length - 3} more</div>}
+          </div>
+          <button
+            onClick={runQueuedAch}
+            disabled={achBusy}
+            style={{ flex: 'none', background: achBusy ? '#9aa69e' : '#20507c', color: '#fff', border: 'none', borderRadius: 9, padding: '9px 16px', fontSize: 12.5, fontWeight: 700, cursor: achBusy ? 'default' : 'pointer' }}
+          >{achBusy ? 'Charging…' : `Charge queued bank payments (${pendingAch.length})`}</button>
+        </div>
+      )}
+      {achMsg && (
+        <div style={{ marginBottom: 12, background: achMsg.startsWith('Run hasn') ? '#fff7e9' : '#eef7f1', border: `1px solid ${achMsg.startsWith('Run hasn') ? '#f0dcb0' : '#cfe7da'}`, color: achMsg.startsWith('Run hasn') ? '#8a6320' : '#1f7a4d', borderRadius: 11, padding: '9px 13px', fontSize: 12.5 }}>{achMsg}</div>
+      )}
 
       {running && (
         <div style={{ marginBottom: 12, display: 'flex', alignItems: 'center', gap: 10 }}>

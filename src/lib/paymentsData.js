@@ -72,6 +72,16 @@ export const chargeInvoice = (p) =>
 export const runBilling = (invoiceIds, cursor = 0) =>
   call({ action: 'billing_run', invoice_ids: invoiceIds, cursor, limit: 6, origin: window.location.origin })
 
+// ---- Queued ACH (bank) payments ------------------------------------------------
+// While Run has the WEB entry class disabled on the ACH MID, ACH charges that
+// hit "doc type web not allowed" are parked server-side (Run token only — raw
+// bank numbers never touch us). Staff list them on the Billing run board and
+// run the batch once Run flips the switch; each row charges one at a time with
+// a fresh invoice total. Rows whose invoice got paid another way are
+// auto-marked superseded during the run.
+export const listPendingAch = () => call({ action: 'list_pending_ach' }).then((r) => r.rows || [])
+export const runPendingAch = () => call({ action: 'run_pending_ach' })
+
 // Stamp invoices.viewed_at (first open of the pay link). Anon-ok, fire-and-
 // forget — the pay pages call this and ignore failures.
 export const markInvoiceViewed = (invoiceId) =>

@@ -48,6 +48,7 @@ export default function PayPage({ slug, invoiceId }) {
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const [paid, setPaid] = useState(null) // { saved } after a successful charge
+  const [queued, setQueued] = useState(null) // invoice number when the bank payment is parked for later
   const [method, setMethod] = useState('card') // 'card' | 'ach' (bank account)
   const [runnerReady, setRunnerReady] = useState(false)
   const [saveCard, setSaveCard] = useState(false)
@@ -147,7 +148,11 @@ export default function PayPage({ slug, invoiceId }) {
         throw new Error(msg)
       }
       const res = data
-      if (res && res.ok) {
+      if (res && res.queued) {
+        // Run hasn't enabled bank payments yet — the token is parked server-
+        // side and the charge auto-runs when they do. Reassure, don't error.
+        setQueued(inv.number)
+      } else if (res && res.ok) {
         setPaid({ saved: !!res.saved, charged: Number(res.charged ?? (Number(inv.total || 0) + Number(tip || 0))), fee: Number(res.fee_amount) || 0 })
       } else if (res && res.declined) {
         resetCardForm()
@@ -181,6 +186,18 @@ export default function PayPage({ slug, invoiceId }) {
 
   if (inv.status === 'void') {
     return shell(<div style={{ ...card, textAlign: 'center', color: '#9aa69e', fontSize: 13.5 }}>Invoice {inv.number} was voided — there's nothing to pay.</div>)
+  }
+
+  if (queued) {
+    return shell(
+      <div className="print-hide" style={{ ...card, textAlign: 'center', padding: '22px 20px' }}>
+        <div style={{ fontSize: 30 }}>🏦</div>
+        <div style={{ fontSize: 17, fontWeight: 800, color: GREEN, marginTop: 6 }}>Bank payment received for invoice {queued}</div>
+        <div style={{ fontSize: 13.5, color: '#5d6b63', marginTop: 8, lineHeight: 1.55 }}>
+          Your bank details are saved securely and the invoice will be charged automatically as soon as bank payments reopen. There will be a short delay: your payment should be processed tomorrow, and we'll email your receipt once it clears. No need to re-enter anything.
+        </div>
+      </div>,
+    )
   }
 
   const isPaid = !!(paid || inv.status === 'paid')
