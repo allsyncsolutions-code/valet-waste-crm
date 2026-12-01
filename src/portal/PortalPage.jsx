@@ -1346,7 +1346,13 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
         throw new Error(msg)
       }
       const res = data
-      if (res && res.ok) {
+      if (res && res.queued) {
+        // Run hasn't enabled bank payments yet — the token is parked server-
+        // side and the charge auto-runs when they do. Reassure, don't error.
+        setNotice(`✓ Bank details received — invoice ${inv.number} will be charged automatically as soon as bank payments reopen (expected within 1–2 business days). We'll email your receipt. No need to re-enter anything.`)
+        await onChanged()
+        onDone && onDone()
+      } else if (res && res.ok) {
         const charged = Number(res.charged ?? (Number(inv.total || 0) + Number(tip || 0)))
         const fee = Number(res.fee_amount) || 0
         setNotice(`✓ Payment of ${money(charged)} received — thank you!${isAch ? ' Your bank payment settles in 2–3 business days.' : ''}${Number(tip) > 0 ? ` (including a ${money(tip)} tip)` : ''}${fee > 0 ? ` Includes a ${money(fee)} credit card surcharge.` : ''}${res.saved ? ' Your card is saved for autopay.' : ''}`)

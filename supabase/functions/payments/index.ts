@@ -32,6 +32,20 @@
 //                                     tokenized BANK account instead of a card:
 //                                     no expiry/CVN/ZIP, no surcharge, and the
 //                                     invoice is stamped payment_method 'ach'.
+//                                     ACH declines caused by Run not having
+//                                     enabled the WEB entry class on the ACH MID
+//                                     ("doc type web not allowed", code 99) are
+//                                     QUEUED: the account_token is parked in
+//                                     ach_pending_charges and the caller gets
+//                                     {queued:true} so the pay screen can
+//                                     promise an auto-charge when Run enables
+//                                     WEB. Raw bank numbers never reach us.
+//   list_pending_ach {}             → staff: queued bank payments w/ invoice
+//                                     number, customer, current total, attempts
+//   run_pending_ach {}              → staff: charge every queued bank payment
+//                                     one at a time (fresh totals); approved →
+//                                     invoice paid; still-WEB-blocked → rows
+//                                     stay pending and the run stops early.
 //   email_invoice {invoice_id, origin}
 //                                   → emails the customer an HTML invoice (line
 //                                     items, totals, terms) with a Pay Now button
@@ -352,6 +366,14 @@ function explainDecline(res: Record<string, unknown>): { summary: string, note: 
   const summary = known ? `${DECLINE_CODES[code]} (code ${code})` : `${text}${code ? ` (code ${code})` : ""}`
   const note = code === "500" || (!known && !code) ? `${summary}. ${GENERIC_DECLINE_REASONS}` : `${summary}.`
   return { summary, note }
+}
+
+// Run hasn't enabled the WEB entry class on the ACH MID (pending on their
+// side since 2026-11-30): every ACH charge declines "doc type web not allowed"
+// (code 99) no matter whose bank account it is. Detect that specific decline so
+// the pay screens can offer "queue my bank payment" instead of a dead end.
+function isAchWebBlocked(res: Record<string, unknown>): boolean {
+  return /doc type web not allowed/i.test(String(res.resp_text || "")) || String(res.response_code ?? "") === "99"
 }
 
 // ---- invoice email (SendGrid) -------------------------------------------------
@@ -1228,6 +1250,26 @@ Deno.serve(async (req) => {
           declined_at: new Date().toISOString(),
         }).catch(() => { /* decline persistence is best-effort */ })
         await logDecline(String(inv.id), inv.number || null, why.summary, res.response_code != null ? String(res.response_code) : null)
+        // ACH + WEB-entry-class not enabled on Run's side yet → park the
+        // tokenized bank account and let the pay screen promise an automatic
+        // charge when Run flips the switch, instead of sending the client
+        // back to re-enter details into a form that will fail again. This is
+        // Run's single-transaction token — raw routing/account numbers never
+        // reach us or this table.
+        if (isAch && isAchWebBlocked(res)) {
+          try {
+            const row = {
+              account_token: String(body.account_token),
+              amount: cents / 100,
+              last_error: why.summary,
+              last_attempt_at: new Date().toISOString(),
+            }
+            const existing = await sbGet(`ach_pending_charges?invoice_id=eq.${enc(String(inv.id))}&status=eq.pending&select=id&limit=1`)
+            if (existing?.length) await sbPatch(`ach_pending_charges?id=eq.${existing[0].id}`, row)
+            else await sbPost("ach_pending_charges", { invoice_id: inv.id, ...row })
+          } catch (_e) { /* queueing is best-effort — the decline still surfaces */ }
+          return json({ ok: false, declined: true, queued: true, resp_text: why.summary, trans_id: res.trans_id || null })
+        }
         return json({ ok: false, declined: true, result: res.result, resp_text: why.summary, trans_id: res.trans_id || null })
       }
 
@@ -1266,6 +1308,133 @@ Deno.serve(async (req) => {
       }
 
       return json({ ok: true, trans_id: res.trans_id, resp_text: res.resp_text, saved, charged: cents / 100, tip, fee_amount: res.fee_amount ?? null })
+    }
+
+    if (action === "list_pending_ach") {
+      if (!(await isStaff(req))) return json({ error: "Staff only." }, 403)
+      const rows = await sbGet(`ach_pending_charges?status=eq.pending&select=id,invoice_id,amount,attempts,last_error,created_at,last_attempt_at&order=created_at.asc&limit=100`)
+      const invIds = [...new Set((rows || []).map((r: any) => r.invoice_id).filter(Boolean))]
+      const invs = invIds.length
+        ? await sbGet(`invoices?id=in.(${invIds.map((i: any) => enc(String(i))).join(",")})&select=id,number,status,total,customer_id`)
+        : []
+      const custIds = [...new Set(invs.map((i: any) => i.customer_id).filter(Boolean))]
+      const custs = custIds.length
+        ? await sbGet(`customers?id=in.(${custIds.map((c: any) => enc(String(c))).join(",")})&select=id,name`)
+        : []
+      const invMap = new Map(invs.map((i: any) => [i.id, i]))
+      const custMap = new Map(custs.map((c: any) => [c.id, c]))
+      const out = (rows || [])
+        .map((r: any) => {
+          const inv = invMap.get(r.invoice_id) || {}
+          return {
+            ...r,
+            number: inv.number || null,
+            customer_name: custMap.get(inv.customer_id)?.name || null,
+            invoice_status: inv.status || null,
+            invoice_total: inv.total ?? null,
+          }
+        })
+        .filter((r: any) => r.invoice_status !== "paid" && r.invoice_status !== "void")
+      return json({ ok: true, rows: out })
+    }
+
+    if (action === "run_pending_ach") {
+      if (!(await isStaff(req))) return json({ error: "Staff only." }, 403)
+      const settings = await getSettings()
+      const mid = settings.run_ach_mid || ""
+      if (!mid) return json({ error: "ACH MID isn't configured." }, 400)
+      const rows = await sbGet(`ach_pending_charges?status=eq.pending&select=id,invoice_id,account_token,attempts&order=created_at.asc&limit=25`)
+      if (!rows?.length) return json({ ok: true, charged: 0, failed: 0, skipped: 0, still_blocked: false, results: [] })
+      const { token, env } = await getAccessToken(settings)
+      const results: any[] = []
+      let charged = 0, failed = 0, skipped = 0, stillBlocked = false
+      for (const row of rows) {
+        // Fresh invoice state per row — the total can change while queued, and
+        // the client may have paid another way in the meantime.
+        const inv = (await sbGet(`invoices?id=eq.${enc(String(row.invoice_id))}&select=id,number,total,status,customer_id`))[0]
+        if (!inv || inv.status === "void" || inv.status === "paid") {
+          await sbPatch(`ach_pending_charges?id=eq.${row.id}`, { status: "superseded", last_attempt_at: new Date().toISOString() }).catch(() => {})
+          skipped++
+          results.push({ invoice_id: row.invoice_id, number: inv?.number || null, outcome: "skipped" })
+          continue
+        }
+        const cents = Math.round(Number(inv.total || 0) * 100)
+        if (cents < 50) {
+          await sbPatch(`ach_pending_charges?id=eq.${row.id}`, { attempts: Number(row.attempts || 0) + 1, last_error: "Invoice total below the $0.50 minimum", last_attempt_at: new Date().toISOString() }).catch(() => {})
+          failed++
+          results.push({ invoice_id: row.invoice_id, number: inv.number, outcome: "failed", resp_text: "Invoice total below the $0.50 minimum" })
+          continue
+        }
+        const chargeBody: ChargeBody = {
+          mid,
+          amount: cents,
+          capture: "Y",
+          currency: "USD",
+          invoice_id: String(inv.id),
+          order_id: String(inv.id),
+          account_token: String(row.account_token),
+          com_ind: "E",
+          payment_description: `Invoice ${inv.number}`,
+          entry_class: "WEB",
+          ach_discretionary_data: "S", // single transaction (required for WEB)
+          credit_or_debit: "debit",
+        }
+        let res
+        try {
+          res = await runCharge(env, token, chargeBody)
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e)
+          if (/\b401\b/.test(msg)) {
+            const fresh = await getAccessToken({ ...settings, run_api_key_expires_at: null })
+            res = await runCharge(fresh.env, fresh.token, chargeBody)
+          } else {
+            throw e
+          }
+        }
+        if (res.result === "A") {
+          await sbPatch(`invoices?id=eq.${inv.id}`, {
+            status: "paid",
+            paid_at: new Date().toISOString(),
+            run_paid_at: new Date().toISOString(),
+            run_trans_id: String(res.trans_id),
+            payment_method: "ach",
+            decline_code: null,
+            decline_note: null,
+            declined_at: null,
+          })
+          await sbPatch(`ach_pending_charges?id=eq.${row.id}`, {
+            status: "charged",
+            attempts: Number(row.attempts || 0) + 1,
+            trans_id: String(res.trans_id),
+            last_error: null,
+            last_attempt_at: new Date().toISOString(),
+            charged_at: new Date().toISOString(),
+          }).catch(() => {})
+          charged++
+          results.push({ invoice_id: inv.id, number: inv.number, outcome: "charged", trans_id: res.trans_id })
+        } else {
+          const why = explainDecline(res)
+          await sbPatch(`invoices?id=eq.${inv.id}`, {
+            decline_code: res.response_code != null ? String(res.response_code) : null,
+            decline_note: why.note,
+            declined_at: new Date().toISOString(),
+          }).catch(() => { /* decline persistence is best-effort */ })
+          await logDecline(String(inv.id), inv.number || null, why.summary, res.response_code != null ? String(res.response_code) : null)
+          // Still the WEB-block? Stay pending so staff can re-run once Run
+          // enables it — and stop the batch; every remaining row would decline
+          // identically.
+          const blocked = isAchWebBlocked(res)
+          await sbPatch(`ach_pending_charges?id=eq.${row.id}`, {
+            attempts: Number(row.attempts || 0) + 1,
+            last_error: why.summary,
+            last_attempt_at: new Date().toISOString(),
+          }).catch(() => {})
+          failed++
+          results.push({ invoice_id: inv.id, number: inv.number, outcome: "failed", resp_text: why.summary })
+          if (blocked) { stillBlocked = true; break }
+        }
+      }
+      return json({ ok: true, charged, failed, skipped, still_blocked: stillBlocked, results })
     }
 
     return json({ error: "Unknown action." }, 400)
