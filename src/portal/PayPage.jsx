@@ -194,7 +194,7 @@ export default function PayPage({ slug, invoiceId }) {
         <div style={{ fontSize: 30 }}>🏦</div>
         <div style={{ fontSize: 17, fontWeight: 800, color: GREEN, marginTop: 6 }}>Bank payment received for invoice {queued}</div>
         <div style={{ fontSize: 13.5, color: '#5d6b63', marginTop: 8, lineHeight: 1.55 }}>
-          Your bank details are saved securely and the invoice will be charged automatically as soon as bank payments reopen — expected within 1–2 business days. We'll email your receipt. No need to re-enter anything.
+          Your bank details are saved securely and the invoice will be charged automatically as soon as bank payments reopen. There will be a short delay: your payment should be processed tomorrow, and we'll email your receipt once it clears. No need to re-enter anything.
         </div>
       </div>,
     )

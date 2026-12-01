@@ -1349,7 +1349,7 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
       if (res && res.queued) {
         // Run hasn't enabled bank payments yet — the token is parked server-
         // side and the charge auto-runs when they do. Reassure, don't error.
-        setNotice(`✓ Bank details received — invoice ${inv.number} will be charged automatically as soon as bank payments reopen (expected within 1–2 business days). We'll email your receipt. No need to re-enter anything.`)
+        setNotice(`✓ Bank details received — invoice ${inv.number} will be charged automatically as soon as bank payments reopen. There will be a short delay: your payment should be processed tomorrow, and we'll email your receipt once it clears. No need to re-enter anything.`)
         await onChanged()
         onDone && onDone()
       } else if (res && res.ok) {
