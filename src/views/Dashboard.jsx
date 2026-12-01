@@ -9,6 +9,7 @@ import { updateProperty } from '../lib/customersData.js'
 import { logActivity } from '../lib/activityData.js'
 import { loadOpenRequests, subscribeOpenRequests } from '../lib/requestsData.js'
 import RequestTriage from '../components/RequestTriage.jsx'
+import { sendSms } from '../lib/smsData.js'
 
 // Local YYYY-MM-DD for "today" (matches how routes key their service_date).
 const todayKey = () => {
@@ -107,6 +108,32 @@ export default function Dashboard({ app }) {
       setPendingNew((prev) => prev.filter((x) => x.id !== p.id))
     } catch (e) {
       setErr('Could not reject the property: ' + (e.message || e))
+    }
+  }
+
+  // Saved cards with no billing ZIP — the surcharge-era gateway declines these,
+  // so month-end autopay silently skips them. The panel disappears once fixed.
+  const needsZip = useMemo(
+    () => customers.filter((c) => c.status === 'active' && c.autopay?.saved && !c.autopay?.zip),
+    [customers],
+  )
+  const [zipSmsBusy, setZipSmsBusy] = useState(null)
+  const [zipSmsSent, setZipSmsSent] = useState({})
+  const [zipSmsErr, setZipSmsErr] = useState('')
+  async function sendZipRequest(c) {
+    const link = `${window.location.origin}/?portal=${c.portal_slug || ''}`
+    const first = (c.contactName || c.name || 'there').split(' ')[0]
+    const card = c.autopay.last4 ? ` ending ${c.autopay.last4}` : ''
+    const body = `Hi ${first}, Valet Waste here: card networks now require the billing ZIP for your saved card${card} so monthly auto-pay keeps running. Please open ${link} and tap "Add ZIP" under Payment — 5 seconds, no card re-entry needed. Thanks! — Valet Waste Team`
+    setZipSmsBusy(c.id)
+    setZipSmsErr('')
+    try {
+      await sendSms(c.contactPhone || c.phone, body, { customerId: c.id, purpose: 'billing', sentBy: 'Dashboard ZIP fix' })
+      setZipSmsSent((s) => ({ ...s, [c.id]: true }))
+    } catch (e) {
+      setZipSmsErr(`Could not text ${c.name}: ${e.message || e}`)
+    } finally {
+      setZipSmsBusy(null)
     }
   }
 
@@ -216,6 +243,48 @@ export default function Dashboard({ app }) {
         </div>
       )}
       {loading && <div style={empty}>Loading dashboard…</div>}
+
+      {/* Saved cards missing the billing ZIP — the gateway declines these at
+          charge time, so month-end autopay skips them. Text each client a
+          portal link to add it (they type one field; no card re-entry). */}
+      {!loading && needsZip.length > 0 && (
+        <div style={{ marginBottom: 16, background: '#fbf6e7', border: '1px solid #e8d79a', borderRadius: 12, padding: '13px 16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+            <div style={{ width: 30, height: 30, borderRadius: 8, background: '#f6ebc8', color: '#8a6d1e', display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none', fontWeight: 700 }}>💳</div>
+            <div style={{ flex: 1, fontSize: 13, color: '#6d5711', lineHeight: 1.4 }}>
+              <b>{needsZip.length} saved card{needsZip.length === 1 ? ' is' : 's are'} missing a billing ZIP</b> — the monthly auto-pay run will skip these. Text each client a link to add it (5 seconds on their phone), then this list clears itself.
+            </div>
+          </div>
+          {needsZip.map((c) => {
+            const noPhone = !(c.contactPhone || c.phone)
+            const sent = !!zipSmsSent[c.id]
+            const busy = zipSmsBusy === c.id
+            return (
+              <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 0', borderTop: '1px solid #efe3ba', flexWrap: 'wrap' }}>
+                <div style={{ flex: 1, minWidth: 220 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 700, fontSize: 13 }}>{c.name}</span>
+                    <span style={{ fontFamily: MONO, fontSize: 9.5, fontWeight: 700, color: '#8a6d1e', background: '#f6ebc8', border: '1px solid #e8d79a', padding: '1px 5px', borderRadius: 4 }}>NO ZIP</span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: '#9a8b4e', marginTop: 2 }}>
+                    {[c.autopay.brand, c.autopay.last4 ? `••${c.autopay.last4}` : null, c.contactPhone || c.phone || 'no phone on file'].filter(Boolean).join(' · ')}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 7 }}>
+                  <button
+                    onClick={() => sendZipRequest(c)}
+                    disabled={busy || sent || noPhone}
+                    title={noPhone ? 'No phone number on file' : ''}
+                    style={{ background: sent ? '#e7f1eb' : '#1f7a4d', color: sent ? '#1f7a4d' : '#fff', border: sent ? '1px solid #cfe7da' : 'none', borderRadius: 8, padding: '7px 13px', fontSize: 12, fontWeight: 600, cursor: busy || sent || noPhone ? 'default' : 'pointer', opacity: busy || noPhone ? 0.7 : 1 }}
+                  >{sent ? '✓ Text sent' : busy ? 'Sending…' : 'Text ZIP request'}</button>
+                  <button onClick={() => app.openClient(c.id)} style={{ background: '#fff', color: '#8a6d1e', border: '1px solid #e8d79a', borderRadius: 8, padding: '7px 13px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Open client</button>
+                </div>
+              </div>
+            )
+          })}
+          {zipSmsErr && <div style={{ marginTop: 8, fontSize: 12, color: '#9a2c1e' }}>{zipSmsErr}</div>}
+        </div>
+      )}
 
       {/* Addresses not tied to any client — orphan stops that should be tied
           to a contact, resumed, or removed (bulk review lives on Schedules). */}
