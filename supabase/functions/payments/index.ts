@@ -1328,6 +1328,7 @@ Deno.serve(async (req) => {
           const inv = invMap.get(r.invoice_id) || {}
           return {
             ...r,
+            customer_id: inv.customer_id || null,
             number: inv.number || null,
             customer_name: custMap.get(inv.customer_id)?.name || null,
             invoice_status: inv.status || null,

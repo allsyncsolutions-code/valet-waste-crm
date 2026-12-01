@@ -6,7 +6,7 @@ import { LEAD_SOURCES, leadSourceLabel } from '../lib/leadSources.js'
 import PinPicker from '../components/PinPicker.jsx'
 import { geocodeAll } from '../lib/importData.js'
 import { listTags, findOrCreateTag, subscribeTags } from '../lib/tagsData.js'
-import { paymentsStatus, invoicePaymentUrl } from '../lib/paymentsData.js'
+import { paymentsStatus, invoicePaymentUrl, listPendingAch } from '../lib/paymentsData.js'
 import { createInvoice, loadInvoicesForCustomerSmart } from '../lib/invoicesData.js'
 import { uploadPropertyPhoto, updatePropertyPhoto, deletePropertyPhoto } from '../lib/propertyPhotosData.js'
 
@@ -116,6 +116,32 @@ export default function Clients({ app }) {
   const [pinProp, setPinProp] = useState(null) // property whose pin is being set manually
   const [propSearch, setPropSearch] = useState('') // filter within a client's addresses
   const propRowRefs = useRef({}) // propertyId → DOM node (for scroll-to-address)
+
+  // Queued bank (ACH) payments — clients who entered bank details while Run's
+  // WEB entry class is off. Staff-only list from the payments fn (the queue
+  // table itself is service-role-only). Shown as a 🏦 badge on the client.
+  const [achQueue, setAchQueue] = useState([])
+  useEffect(() => {
+    let alive = true
+    listPendingAch().then((rows) => { if (alive) setAchQueue(rows) }).catch(() => { if (alive) setAchQueue([]) })
+    return () => { alive = false }
+  }, [])
+  const achByCustomer = useMemo(() => {
+    const m = {}
+    for (const r of achQueue) {
+      if (!r.customer_id) continue
+      ;(m[r.customer_id] = m[r.customer_id] || []).push(r)
+    }
+    return m
+  }, [achQueue])
+  const achBadge = (rows, big) => (
+    <span
+      title={`Bank payment queued for ${rows.map((r) => r.number || 'an invoice').join(', ')} — charged automatically once Run enables bank payments (receipt emailed). Run it from the Billing run tab.`}
+      style={big
+        ? { fontFamily: MONO, fontSize: 10.5, fontWeight: 700, color: '#20507c', background: '#e8f0fa', padding: '3px 9px', borderRadius: 7, letterSpacing: '.03em' }
+        : { flex: 'none', fontFamily: MONO, fontSize: 9, fontWeight: 700, color: '#20507c', background: '#e8f0fa', padding: '1px 6px', borderRadius: 5 }}
+    >🏦 BANK QUEUED{rows.length > 1 ? ` (${rows.length})` : ''}</span>
+  )
 
   // A route stop was clicked elsewhere (Routes / Field board) — jump to that
   // client, and if a specific property was passed, scroll it into view + flash it.
@@ -813,6 +839,7 @@ export default function Clients({ app }) {
                 ? <span title="Junk Removal line" style={{ flex: 'none', fontFamily: MONO, fontSize: 9, fontWeight: 700, color: '#2f6db0', background: '#e8f0fa', padding: '1px 6px', borderRadius: 5 }}>JUNK</span>
                 : <span title="Waste & Recycling line" style={{ flex: 'none', fontFamily: MONO, fontSize: 9, fontWeight: 700, color: '#1f7a4d', background: '#e7f1eb', padding: '1px 6px', borderRadius: 5 }}>WASTE</span>}
               {c.autopay?.saved && <span title={`Autopay on — ${(c.autopay.brand || 'card').toUpperCase()} ••${c.autopay.last4 || ''} · 5th week free`} style={{ flex: 'none', fontFamily: MONO, fontSize: 9, fontWeight: 700, color: '#1f7a4d', background: '#e7f1eb', padding: '1px 6px', borderRadius: 5 }}>💳 CARD</span>}
+              {achByCustomer[c.id] && achBadge(achByCustomer[c.id], false)}
               {c.status !== 'active' && <span style={{ flex: 'none', fontFamily: MONO, fontSize: 9, color: '#b07a1e', background: '#fdf2e0', padding: '1px 6px', borderRadius: 5 }}>{c.status}</span>}
             </div>
           )
@@ -858,6 +885,7 @@ export default function Clients({ app }) {
                         💳 AUTOPAY · {(cur.autopay.brand || 'CARD').toUpperCase()} ••{cur.autopay.last4 || ''}
                       </span>
                     )}
+                    {achByCustomer[cur.id] && achBadge(achByCustomer[cur.id], true)}
                   </div>
                   <div style={{ fontSize: 12.5, color: '#7c8a82' }}>{cur.address || 'No address'}</div>
                 </div>
