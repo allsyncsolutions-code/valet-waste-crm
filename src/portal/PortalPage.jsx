@@ -1089,19 +1089,20 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
   }, [inv?.id])
 
   useEffect(() => {
-    // ACH is TEMPORARILY UNAVAILABLE: Run has not enabled the bank-account
-    // (IStream) product on our production tokenization account, so Runner.js
-    // renders a CARD form even under the ACH tab. Show the notice below
-    // instead of initializing any form until Run enables it (2026-11-30).
-    if (method === 'ach') { runnerRef.current = null; setRunnerReady(false); return }
-    if (preview || !payment.available || !payment.publicKey || !formRef.current) return
+    if (preview || !payment.available || !formRef.current) return
+    // Cards tokenize against the card MID; ACH against the ACH MID with the
+    // ISV public key — Runner renders whichever form the key+MID pair points
+    // at, so mixing them silently renders the wrong form.
+    const pk = method === 'ach' ? payment.ach?.publicKey : payment.publicKey
+    const mid = method === 'ach' ? payment.ach?.mid : payment.mid
+    if (!pk || !mid) { runnerRef.current = null; setRunnerReady(false); return }
     let cancelled = false
     loadRunner().then((Runner) => {
       if (cancelled || !formRef.current) return
       runnerRef.current = initRunnerForm(Runner, {
         element: '#run-pay-form',
-        publicKey: payment.publicKey,
-        mid: payment.mid,
+        publicKey: pk,
+        mid,
         env: payment.env === 'uat' ? 'staging' : 'production',
         method,
       })
@@ -1112,7 +1113,7 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
       setErr(m)
     })
     return () => { cancelled = true; runnerRef.current = null }
-  }, [preview, payment.available, payment.publicKey, payment.mid, payment.env, formKey, method])
+  }, [preview, payment.available, payment.publicKey, payment.mid, payment.env, payment.ach?.publicKey, payment.ach?.mid, formKey, method])
 
   // Runner's fields are single-use (a tokenize consumes them) — remount the
   // container to recover; there's no reset() API.
@@ -1168,7 +1169,7 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
         onDone && onDone()
       } else if (res && res.declined) {
         resetCardForm()
-        setErr(`${res.resp_text ? `${res.resp_text} — ` : ''}please re-enter your card details and try again.`)
+        setErr(`${res.resp_text ? `${res.resp_text} — ` : ''}please re-enter your ${isAch ? 'bank account' : 'card'} details and try again.`)
       } else {
         resetCardForm()
         setErr((res && res.error) || 'Payment could not be completed.')
@@ -1219,19 +1220,20 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
           ))}
         </div>
         <div style={{ fontWeight: 700, fontSize: 14.5, marginBottom: 10 }}>{method === 'ach' ? 'Pay from your bank account' : 'Pay with card'}</div>
-        {method === 'ach' ? (
+        {method === 'ach' && !payment.ach?.available && (
           <div style={{ background: '#faf3e2', border: '1px solid #ecd9a8', color: '#8a6414', borderRadius: 9, padding: '11px 13px', fontSize: 13, lineHeight: 1.55 }}>
             Bank account (ACH) payments are <b>temporarily unavailable</b> while we finish setting them up. Please pay by card — or contact us and we'll help you pay directly from your bank.
           </div>
-        ) : (
-          <>
-            {/* Runner.js owns #run-pay-form's children — React must not render
-                inside it (breaks reconciliation → removeChild crash). */}
-            <div ref={formRef}>
-              <div key={`${formKey}-${method}`} id="run-pay-form" style={{ minHeight: 64, marginBottom: 4 }} />
-            </div>
-            {!runnerReady && <div style={{ color: '#9aa69e', fontSize: 12.5, padding: '0 2px 8px' }}>{preview ? 'Preview only — the secure card form loads just for the real customer, not in admin preview.' : 'Loading secure card form…'}</div>}
-          </>
+        )}
+        {/* Runner.js owns #run-pay-form's children for BOTH methods — React must
+            not render inside it (breaks reconciliation → removeChild crash).
+            Runner renders CARD fields for the card key/MID and BANK fields for
+            the ACH key/MID; the container remounts per method via the key. */}
+        <div ref={formRef}>
+          <div key={`${formKey}-${method}`} id="run-pay-form" style={{ minHeight: 64, marginBottom: 4 }} />
+        </div>
+        {!runnerReady && (method !== 'ach' ? !!payment.publicKey : !!payment.ach?.available) && (
+          <div style={{ color: '#9aa69e', fontSize: 12.5, padding: '0 2px 8px' }}>{method === 'ach' ? 'Loading secure bank form…' : preview ? 'Preview only — the secure card form loads just for the real customer, not in admin preview.' : 'Loading secure card form…'}</div>
         )}
         {method === 'card' && (
           <>
@@ -1256,26 +1258,41 @@ function PayInvoiceTab({ data, token, preview, onChanged, setNotice, onDone }) {
             <TipPicker total={inv.total} tip={tip} setTip={setTip} green={GREEN} />
           </>
         )}
-        {method !== 'ach' &&
-          (() => {
-            const payBase = Number(inv.total || 0) + Number(tip || 0)
-            const payTotal = Math.round(payBase * 103) / 100 // + the 3% credit-card surcharge the gateway adds on top
+        {(() => {
+          if (method === 'ach') {
+            if (!payment.ach?.available) return null
             return (
               <>
                 <button
                   disabled={busy || preview || !runnerReady}
                   onClick={pay}
                   style={{ ...btnPrimary, marginTop: 14, padding: '12px 22px', opacity: (busy || preview || !runnerReady) ? 0.55 : 1 }}
-                >{busy ? 'Processing…' : `Pay ${money(payTotal)}`}</button>
+                >{busy ? 'Processing…' : `Pay ${money(inv.total)}`}</button>
                 <div style={{ fontSize: 11.5, color: '#9aa69e', marginTop: 8 }}>
-                  Includes a {money(payTotal - payBase)} credit card surcharge (3%) — debit cards aren't surcharged and pay {money(payBase)}.
+                  No card surcharge on bank payments. Your payment settles in 2–3 business days.
                 </div>
               </>
             )
-          })()
-        }
+          }
+          const payBase = Number(inv.total || 0) + Number(tip || 0)
+          const payTotal = Math.round(payBase * 103) / 100 // + the 3% credit-card surcharge the gateway adds on top
+          return (
+            <>
+              <button
+                disabled={busy || preview || !runnerReady}
+                onClick={pay}
+                style={{ ...btnPrimary, marginTop: 14, padding: '12px 22px', opacity: (busy || preview || !runnerReady) ? 0.55 : 1 }}
+              >{busy ? 'Processing…' : `Pay ${money(payTotal)}`}</button>
+              <div style={{ fontSize: 11.5, color: '#9aa69e', marginTop: 8 }}>
+                Includes a {money(payTotal - payBase)} credit card surcharge (3%) — debit cards aren't surcharged and pay {money(payBase)}.
+              </div>
+            </>
+          )
+        })()}
         <div style={{ fontSize: 11.5, color: '#9aa69e', marginTop: 10 }}>
-          Card details are entered in a secure Run Payments form — we never see or store your card number.
+          {method === 'ach'
+            ? 'Bank details are entered in a secure Run Payments form — we never see or store your account number.'
+            : 'Card details are entered in a secure Run Payments form — we never see or store your card number.'}
         </div>
       </div>
     </div>
