@@ -195,6 +195,12 @@ export default function Payments({ app }) {
                             <span style={chip(ok ? '#e2f2e9' : '#fbe9e7', ok ? GREEN : RED)}>{ok ? 'Approved' : 'Declined'}</span>
                             {!ok && t.resp_text && <div style={{ fontSize: 11, color: RED, marginTop: 3 }}>{t.resp_text}</div>}
                             {ok && t.fee_amount > 0 && <div style={{ fontSize: 11, color: '#7c8a82', marginTop: 3 }}>+{money(t.fee_amount)} surcharge</div>}
+                            {ok && !(t.fee_amount > 0) && (
+                              <div
+                                title="No surcharge was collected on this charge. That happens when the card is a type processors can't legally surcharge (debit, prepaid, or government/healthcare card products) or when the processor exempts that specific card. The card fee then comes out of Valet Waste's share instead of the customer's."
+                                style={{ fontSize: 11, color: '#b6bfb8', marginTop: 3, cursor: 'help', borderBottom: '1px dotted #b6bfb8', display: 'inline-block' }}
+                              >no surcharge — why?</div>
+                            )}
                           </td>
                         </tr>
                       )
