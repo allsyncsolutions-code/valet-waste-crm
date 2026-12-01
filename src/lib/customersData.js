@@ -30,6 +30,7 @@ function mapCustomer(row) {
       saved: !!row.run_vault_id,
       brand: row.run_card_brand || null,
       last4: row.run_card_last4 || null,
+      zip: row.run_card_zip || null, // missing = surcharge-era gateway will decline card-on-file charges
     },
     tags: (row.customer_tags || []).map((ct) => ct.tag).filter(Boolean),
     createdAt: row.created_at,
