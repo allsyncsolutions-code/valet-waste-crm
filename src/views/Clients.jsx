@@ -958,7 +958,7 @@ export default function Clients({ app }) {
                     const matched = inv.matchReason ? `On a duplicate record (${inv.matchName || 'another client'}) — matched by ${inv.matchReason}. Clean up with Edit & Merge.` : 'Open this invoice on the Invoices page'
                     return (
                       <div key={inv.id} onClick={() => app.openInvoice(inv.id)} title={matched} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 2px', borderBottom: '1px solid #f1f3f0', cursor: 'pointer' }}>
-                        <span style={{ fontFamily: MONO, fontSize: 12, color: '#5d6b63', flex: 'none' }}>{inv.number || '—'}</span>
+                        <span style={{ fontFamily: MONO, fontSize: 12, color: '#1f7a4d', textDecoration: 'underline', textUnderlineOffset: 3, flex: 'none' }}>{inv.number || '—'}</span>
                         <span style={{ fontSize: 12.5, color: '#7c8a82', flex: 'none' }}>{fmtDay(inv.issue_date || String(inv.created_at).slice(0, 10))}</span>
                         {inv.matchReason && (
                           <span title={matched} style={{ flex: 'none', fontSize: 9, fontWeight: 700, color: '#9a3412', background: '#fdf3ea', border: '1px solid #f0d9c8', padding: '1px 6px', borderRadius: 5, letterSpacing: '.03em' }}>

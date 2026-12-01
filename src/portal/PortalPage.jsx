@@ -12,6 +12,7 @@ import { loadRunner, tokenizeCard, tokenizeError, initRunnerForm, ACH_ENABLED } 
 import { markInvoiceViewed } from '../lib/paymentsData.js'
 import { TipPicker } from '../components/TipPicker.jsx'
 import EstimateDoc from '../components/EstimateDoc.jsx'
+import { RichText } from '../components/RichText.jsx'
 import { printInvoiceDoc } from '../lib/printInvoice.js'
 
 const GREEN = '#1f7a4d'
@@ -110,6 +111,9 @@ export default function PortalPage({ slug, code, previewCustomerId, shareToken, 
   const [err, setErr] = useState('')
   const [data, setData] = useState(null)
   const [tab, setTab] = useState('home')
+  // Invoice open in the click-to-view document tab (Randy 2026-11-30: clients
+  // must be able to open ANY invoice — paid or open — and see the line items).
+  const [docInvId, setDocInvId] = useState(null)
   // Preset request kind for the "Order a junk pickup" home shortcut — the
   // RequestTab remounts on every tab switch, so it picks this up as its
   // initial kind each time.
@@ -386,7 +390,8 @@ export default function PortalPage({ slug, code, previewCustomerId, shareToken, 
       {tab === 'pickups' && <PickupsTab data={data} />}
       {tab === 'photos' && <PhotosTab data={data} />}
       {tab === 'quotes' && <QuotesTab data={data} token={token} preview={preview} onChanged={() => loadData(token)} />}
-      {tab === 'invoices' && <InvoicesTab data={data} onPay={(id) => { const u = new URL(window.location.href); u.searchParams.set('pay_invoice', id); window.history.replaceState({}, '', u.toString()); setTab('pay_invoice') }} />}
+      {tab === 'invoices' && <InvoicesTab data={data} onPay={(id) => { const u = new URL(window.location.href); u.searchParams.set('pay_invoice', id); window.history.replaceState({}, '', u.toString()); setTab('pay_invoice') }} onView={(id) => { setDocInvId(id); setTab('invoice_doc') }} />}
+      {tab === 'invoice_doc' && <InvoiceDocTab invoiceId={docInvId} slug={data?.slug || slug} preview={preview} onPay={(id) => { const u = new URL(window.location.href); u.searchParams.set('pay_invoice', id); window.history.replaceState({}, '', u.toString()); setTab('pay_invoice') }} onDone={() => setTab('invoices')} />}
       {tab === 'payments' && <PaymentsTab data={data} token={token} preview={preview} onChanged={() => loadData(token)} setNotice={setNotice} />}
       {tab === 'pay_invoice' && <PayInvoiceTab data={data} token={token} preview={preview} onChanged={() => loadData(token)} setNotice={setNotice} onDone={() => setTab('invoices')} />}
       {tab === 'request' && <RequestTab data={data} token={token} preview={preview} onChanged={() => loadData(token)} initialKind={reqKind} />}
@@ -780,7 +785,7 @@ function QuotesTab({ data, token, preview, onChanged }) {
 }
 
 // ---- Invoices ------------------------------------------------------------------
-function InvoicesTab({ data, onPay }) {
+function InvoicesTab({ data, onPay, onView }) {
   const payment = data.payment || {}
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -793,9 +798,12 @@ function InvoicesTab({ data, onPay }) {
       {data.invoices.map((inv, i) => {
         const docUrl = inv.payment_url || inv.stripe_payment_url
         return (
-          <div key={i} style={{ ...card, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          // Randy 2026-11-30: the whole row opens the invoice document — paid
+          // invoices included (the old PDF link only existed when a pay link
+          // did, so e.g. INV-1329 was completely unviewable).
+          <div key={i} onClick={() => onView && onView(inv.id)} title="View this invoice" style={{ ...card, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', cursor: 'pointer' }}>
             <div>
-              <div style={{ fontWeight: 700, fontSize: 14 }}>{inv.number}</div>
+              <div style={{ fontWeight: 700, fontSize: 14, color: GREEN, textDecoration: 'underline', textUnderlineOffset: 3 }}>{inv.number}</div>
               <div style={{ fontSize: 12, color: '#7c8a82' }}>
                 {inv.due_date ? `Due ${fmtD(inv.due_date)}` : fmtD(inv.issue_date)}
                 {inv.status === 'paid' && Number(inv.tip_amount) > 0 ? ` · tipped ${money(inv.tip_amount)}` : ''}
@@ -806,7 +814,7 @@ function InvoicesTab({ data, onPay }) {
             {inv.status === 'paid' ? (
               <span style={chip('#e7f1eb', GREEN)}>PAID</span>
             ) : docUrl ? (
-              <button onClick={() => onPay && onPay(inv.id)} style={{ ...btnPrimary, padding: '8px 16px' }}>Pay now</button>
+              <button onClick={(e) => { e.stopPropagation(); onPay && onPay(inv.id) }} style={{ ...btnPrimary, padding: '8px 16px' }}>Pay now</button>
             ) : (
               <span style={chip('#faf3e2', '#8a6414')}>OPEN</span>
             )}
@@ -815,6 +823,7 @@ function InvoicesTab({ data, onPay }) {
                 href={docUrl}
                 target="_blank"
                 rel="noreferrer"
+                onClick={(e) => e.stopPropagation()}
                 title="View the invoice and download it as a PDF"
                 style={{ ...btnGhost, padding: '8px 13px', textDecoration: 'none', display: 'inline-block' }}
               >⬇ PDF</a>
@@ -822,6 +831,182 @@ function InvoicesTab({ data, onPay }) {
           </div>
         )
       })}
+    </div>
+  )
+}
+
+// ---- Invoice document (click-to-view from the Invoices tab) ---------------------
+// Fetches the same public pay_info payload the standalone pay page uses (the
+// slug + invoice id pair is the bearer), so it works for ANY invoice — old
+// ones with no stored payment_url/PDF included. Read-only; paying still
+// happens on the Pay screen. Rendering mirrors PayPage's docCard.
+function InvoiceDocTab({ invoiceId, slug, preview, onPay, onDone }) {
+  const [info, setInfo] = useState(null)
+  const [loadErr, setLoadErr] = useState('')
+
+  useEffect(() => {
+    setInfo(null)
+    setLoadErr('')
+    if (!invoiceId || !slug) return
+    portalApi({ action: 'pay_info', slug, invoice_id: invoiceId })
+      .then((d) => {
+        setInfo(d)
+        // First-open tracking for the staff Billing run tab — best-effort.
+        // Staff portal preview must NOT mark the client's invoice as viewed.
+        if (!preview && d?.invoice?.id && d.invoice.status !== 'void') markInvoiceViewed(d.invoice.id).catch(() => {})
+      })
+      .catch((e) => setLoadErr(e.message || String(e)))
+  }, [invoiceId, slug, preview])
+
+  if (!invoiceId) return null
+  if (loadErr) {
+    return (
+      <div style={{ ...card, textAlign: 'center', color: '#c0492f', fontSize: 13.5 }}>
+        {loadErr}{' '}
+        <button onClick={onDone} style={{ color: GREEN, background: 'none', border: 'none', cursor: 'pointer', fontWeight: 600 }}>Back to invoices</button>
+      </div>
+    )
+  }
+  if (!info) return <div style={{ ...card, textAlign: 'center', color: '#9aa69e' }}>Loading…</div>
+
+  const inv = info.invoice
+  const isPaid = inv.status === 'paid'
+  const payable = !preview && inv.status !== 'paid' && inv.status !== 'void' && info.payment?.available
+  const terms = info.terms || info.company?.terms
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="print-hide" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <button onClick={onDone} style={{ ...btnGhost, padding: '8px 14px' }}>‹ Invoices</button>
+        <span style={{ flex: 1 }} />
+        {payable && (
+          <button onClick={() => onPay && onPay(inv.id)} style={{ ...btnPrimary, padding: '8px 16px' }}>Pay {money(inv.total)}</button>
+        )}
+        <button onClick={() => printInvoiceDoc(inv.number)} style={{ background: '#fff', border: '1px solid #cfe0d5', color: GREEN, borderRadius: 9, padding: '8px 14px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}>⬇ Download PDF</button>
+      </div>
+
+      <div className="print-doc" style={{ ...card, padding: 0, overflow: 'hidden' }}>
+        {/* masthead: logo + business name (left) · contact info (right) */}
+        <div style={{ padding: '16px 18px 12px', display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
+            {info?.company?.logo_url ? (
+              <img src={info.company.logo_url} alt="logo" style={{ width: 46, height: 46, borderRadius: 10, objectFit: 'cover', border: '1px solid #e6eae6' }} />
+            ) : (
+              <div style={{ width: 46, height: 46, borderRadius: 10, background: GREEN, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: 20, flex: 'none' }}>
+                {(info?.company?.name || 'V')[0]}
+              </div>
+            )}
+            <div style={{ fontWeight: 800, fontSize: 15.5, minWidth: 0 }}>{info?.company?.name || 'Valet Waste FL'}</div>
+          </div>
+          {(info?.company?.phone || info?.company?.email || info?.company?.address) && (
+            <div style={{ textAlign: 'right', fontSize: 11, color: '#7c8a82', lineHeight: 1.55, flex: 'none' }}>
+              {info.company.phone && <div>{info.company.phone}</div>}
+              {info.company.email && <div>{info.company.email}</div>}
+              {info.company.address && <div>{info.company.address}</div>}
+            </div>
+          )}
+        </div>
+        <div style={{ height: 4, background: `linear-gradient(90deg, ${GREEN}, #2ea56b)` }} />
+
+        {/* title + number · bill to */}
+        <div style={{ padding: '14px 18px 4px', display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+          <div style={{ flex: 1, minWidth: 140 }}>
+            <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: '.04em', color: '#15281d' }}>
+              INVOICE
+              {isPaid && <span style={{ fontSize: 10.5, letterSpacing: '.08em', color: '#fff', background: GREEN, borderRadius: 6, padding: '3px 8px', marginLeft: 9, verticalAlign: '3px' }}>PAID ✓</span>}
+            </div>
+            <div style={{ fontSize: 12.5, color: '#5d6b63', marginTop: 2 }}>{inv.number}</div>
+            <div style={{ fontSize: 11.5, color: '#9aa69e', marginTop: 5 }}>
+              {inv.issue_date ? `Issued ${fmtD(inv.issue_date)}` : ''}{inv.due_date ? ` · Due ${fmtD(inv.due_date)}` : ''}
+            </div>
+          </div>
+          <div style={{ minWidth: 150 }}>
+            <div style={{ fontSize: 9.5, letterSpacing: '.1em', color: '#9aa69e', marginBottom: 3, fontWeight: 600 }}>BILL TO</div>
+            <div style={{ fontWeight: 700, fontSize: 13.5 }}>{info.customer_name}</div>
+            {info.customer_email && <div style={{ fontSize: 11.5, color: '#5d6b63', marginTop: 2 }}>{info.customer_email}</div>}
+            {info.customer_phone && <div style={{ fontSize: 11.5, color: '#5d6b63', marginTop: 2 }}>{info.customer_phone}</div>}
+          </div>
+        </div>
+
+        {/* line items */}
+        {(inv.items || []).length > 0 && (
+          <div style={{ padding: '12px 18px 0' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 34px 62px 68px', gap: 6, padding: '7px 8px', fontSize: 9.5, letterSpacing: '.08em', color: '#fff', background: GREEN, borderRadius: 8, fontWeight: 600 }}>
+              <div>DESCRIPTION</div><div style={{ textAlign: 'center' }}>QTY</div><div style={{ textAlign: 'right' }}>PRICE</div><div style={{ textAlign: 'right' }}>AMOUNT</div>
+            </div>
+            {inv.items.map((it, i) => (
+              <div key={i} style={{ display: 'grid', gridTemplateColumns: '1fr 34px 62px 68px', gap: 6, padding: '8px 8px', borderBottom: '1px solid #f5f6f4', alignItems: 'start' }}>
+                <div style={{ fontSize: 12, color: '#1a2420' }}>
+                  {it.title ? <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 1 }}>{it.title}</div> : null}
+                  {it.description ? <RichText text={it.description} style={{ fontSize: 12, color: '#1a2420' }} /> : (it.title ? null : '—')}
+                  {it.note ? <div style={{ fontSize: 11, color: '#7c8a82', fontStyle: 'italic', marginTop: 3 }}>📝 {it.note}</div> : null}
+                  {(it.photos || []).length > 0 && (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginTop: 7 }}>
+                      {it.photos.map((u, ui) => (
+                        <a key={ui} href={u} target="_blank" rel="noreferrer" title="Proof of service — tap to enlarge">
+                          <img src={u} alt="Service photo" style={{ width: '100%', aspectRatio: '1', objectFit: 'cover', borderRadius: 8, border: '1px solid #e6ece8', display: 'block' }} />
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div style={{ textAlign: 'center', fontSize: 12, color: '#5d6b63', paddingTop: 1 }}>{it.quantity}</div>
+                <div style={{ textAlign: 'right', fontSize: 12, color: '#5d6b63', paddingTop: 1 }}>{money(it.unit_price)}</div>
+                <div style={{ textAlign: 'right', fontSize: 12, fontWeight: 600, paddingTop: 1 }}>{money(it.amount)}</div>
+              </div>
+            ))}
+            {Number(inv.discount) > 0 && (
+              <div style={{ display: 'flex', gap: 10, padding: '6px 8px', fontSize: 12 }}>
+                <div style={{ flex: 1, color: GREEN }}>Discount</div>
+                <div style={{ color: GREEN }}>– {money(inv.discount)}</div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* total */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 18px 14px' }}>
+          <div style={{ fontSize: 11, color: '#9aa69e' }}>Subtotal {money(inv.subtotal)}</div>
+          <span style={{ flex: 1 }} />
+          <div style={{ fontSize: 12.5, color: '#5d6b63' }}>Total due</div>
+          <div style={{ fontWeight: 800, fontSize: 21 }}>{money(inv.total)}</div>
+        </div>
+
+        {/* manually attached service photos (not tied to a specific line) */}
+        {(inv.attached_photos || []).length > 0 && (
+          <div style={{ margin: '0 18px', padding: '12px 0 14px', borderTop: '1px solid #f0f2ef' }}>
+            <div style={{ fontSize: 9.5, letterSpacing: '.1em', color: '#9aa69e', margin: '4px 0 8px', fontWeight: 600 }}>SERVICE PHOTOS</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+              {inv.attached_photos.map((p, i) => (
+                <div key={i}>
+                  <a href={p.url} target="_blank" rel="noreferrer">
+                    <img src={p.url} alt="Service photo" style={{ width: '100%', aspectRatio: '1', objectFit: 'cover', borderRadius: 8, border: '1px solid #e6ece8', display: 'block' }} />
+                  </a>
+                  {(p.taken_on || p.note) ? <div style={{ fontSize: 9.5, color: '#9aa69e', marginTop: 3 }}>{[p.taken_on, p.note].filter(Boolean).join(' — ')}</div> : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* notes + terms */}
+        {(inv.notes || terms) && (
+          <div style={{ margin: '0 18px', padding: '0 0 14px', borderTop: '1px solid #f0f2ef' }}>
+            {inv.notes && (
+              <>
+                <div style={{ fontSize: 9.5, letterSpacing: '.1em', color: '#9aa69e', margin: '12px 0 4px', fontWeight: 600 }}>NOTES</div>
+                <RichText text={inv.notes} style={{ fontSize: 12, color: '#5d6b63' }} />
+              </>
+            )}
+            {terms && (
+              <>
+                <div style={{ fontSize: 9.5, letterSpacing: '.1em', color: '#9aa69e', margin: '12px 0 4px', fontWeight: 600 }}>TERMS &amp; CONDITIONS</div>
+                <RichText text={terms} style={{ fontSize: 11, color: '#7c8a82' }} />
+              </>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   )
 }
