@@ -153,6 +153,7 @@ function mapInvoice(row) {
     paidAt: row.paid_at,
     viewedAt: row.viewed_at || null, // first open of the pay link (Billing run tab)
     paymentMethod: row.payment_method || null,
+    surchargeAmount: num(row.surcharge_amount), // card-processing fee passed through on gateway charges
     checkNumber: row.check_number || '',
     paymentNote: row.payment_note || '',
     declineCode: row.decline_code || '',

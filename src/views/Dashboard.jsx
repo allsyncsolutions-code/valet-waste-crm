@@ -162,10 +162,15 @@ export default function Dashboard({ app }) {
     const ranged = filterInvoicesByPreset(invoices, invPreset)
     const outstanding = round2(ranged.filter((i) => i.status === 'sent').reduce((a, i) => a + i.total, 0))
     const collected = round2(ranged.filter((i) => i.status === 'paid').reduce((a, i) => a + i.total, 0))
+    // Revenue split for the breakdown panel — cards vs everything else, plus
+    // the processing-fee surcharges collected on gateway charges.
+    const paidRanged = ranged.filter((i) => i.status === 'paid')
+    const cardCollected = round2(paidRanged.filter((i) => i.paymentMethod === 'card').reduce((a, i) => a + i.total, 0))
+    const surcharges = round2(paidRanged.reduce((a, i) => a + (i.surchargeAmount || 0), 0))
     const drafts = invoices.filter((i) => i.status === 'draft').length
     const sentCount = ranged.filter((i) => i.status === 'sent').length
     const paidCount = ranged.filter((i) => i.status === 'paid').length
-    return { activeClients, todayPickups, outstanding, collected, drafts, sentCount, paidCount }
+    return { activeClients, todayPickups, outstanding, collected, cardCollected, otherCollected: round2(collected - cardCollected), surcharges, drafts, sentCount, paidCount }
   }, [customers, invoices, schedules, overrides, todayStops, invPreset])
 
   const recentInvoices = invoices.slice(0, 6)
@@ -380,7 +385,27 @@ export default function Dashboard({ app }) {
             </Panel>
           </div>
 
-          {stats.drafts > 0 && (
+          {/* Revenue breakdown for the same range as the KPIs — card vs other,
+              surcharges collected. Click through to Reports for the by-method
+              table and month-by-month trend. */}
+          <div style={{ marginBottom: 16 }}>
+            <Panel title="Revenue breakdown" actionLabel="Reports" onAction={() => go('reports')}>
+              <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(4,1fr)', gap: 10, padding: '8px 8px 10px' }}>
+                {[
+                  { label: 'Collected', value: money(stats.collected), sub: `${stats.paidCount} paid`, color: '#1f7a4d' },
+                  { label: 'By card', value: money(stats.cardCollected), sub: 'gateway charges', color: '#155e9c' },
+                  { label: 'Check / ACH / other', value: money(stats.otherCollected), sub: 'manual payments', color: '#4c5a51' },
+                  { label: 'Surcharges', value: money(stats.surcharges), sub: 'card fees collected', color: '#b07a1e' },
+                ].map((s) => (
+                  <div key={s.label} style={{ background: '#f7f9f7', border: '1px solid #edf0ed', borderRadius: 10, padding: '10px 12px' }}>
+                    <div style={{ fontSize: 11, color: '#7c8a82' }}>{s.label}</div>
+                    <div style={{ fontFamily: MONO, fontSize: 19, fontWeight: 600, color: s.color, marginTop: 2 }}>{s.value}</div>
+                    <div style={{ fontSize: 10, color: '#9aa69e', marginTop: 1 }}>{s.sub}</div>
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          </div>
             <div onClick={() => app.openInvoiceList({ filter: 'draft' })} style={{ marginTop: 16, display: 'flex', alignItems: 'center', gap: 11, background: '#fff7e9', border: '1px solid #f0dcb0', borderRadius: 12, padding: '13px 16px', cursor: 'pointer' }}>
               <div style={{ width: 30, height: 30, borderRadius: 8, background: '#f6e3b8', color: '#8a6320', display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none', fontWeight: 700 }}>{stats.drafts}</div>
               <div style={{ flex: 1, fontSize: 13, color: '#8a6320' }}>You have {stats.drafts} draft invoice{stats.drafts > 1 ? 's' : ''} not sent yet.</div>
