@@ -652,10 +652,10 @@ async function runDraftInvoiceReminder(): Promise<string> {
 
 // ---- autopay_charge_monthly -------------------------------------------------
 // On the 1st (America/New_York) charge each consenting client's saved card for
-// their open (sent) invoices issued before this month. Before charging, apply
-// the 5th-pickup-week-free credit: any waste property whose pickup day lands 5
-// times in the invoice's issue month gets one visit-price credited. Randy
-// texts admins the results.
+// their open (sent) invoices issued before this month. Randy texts admins the
+// results. (The 5th-week-free credit that used to run here was removed
+// 2026-12-01 — flat invoices already exclude the 5th pickup week, and it
+// credited every open invoice incl. one-time jobs; 38 bad credits, $1,854.50.)
 
 // ---- Run Merchant (Run Payments) helpers ------------------------------------
 // Replaces Stripe for the off-session autopay charge. The api_key (1h TTL) is
@@ -933,47 +933,21 @@ async function runAutopayCharge(force = false): Promise<string> {
       `invoices?customer_id=eq.${cust.id}&status=eq.sent&issue_date=lt.${monthStart}&select=id,number,subtotal,discount,total,issue_date&order=issue_date.asc&limit=12`,
     )
     if (!invoices.length) continue
-    const props = await sbGet(
-      `properties?customer_id=eq.${cust.id}&business_line=eq.waste&price=not.is.null&select=id,address,price,pickup_days`,
-    )
 
     for (const inv of invoices) {
       try {
-        // ---- 5th-week-free credit (once per invoice, keyed on description) ----
-        const ym = String(inv.issue_date || monthStart).slice(0, 7)
-        let credit = 0
-        for (const p of props) {
-          const days: string[] = Array.isArray(p.pickup_days) ? p.pickup_days : []
-          const hasFifth = days.some((d) => {
-            const dow = DOW[String(d).trim().toLowerCase()]
-            return dow !== undefined && weekdayCountInMonth(ym, dow) === 5
-          })
-          if (hasFifth && Number(p.price) > 0) credit += Number(p.price)
-        }
-        let newTotal = Number(inv.total || 0)
-        if (credit > 0) {
-          const creditDesc = `5th pickup week free (autopay) — ${ym}`
-          const existing = await sbGet(`invoice_line_items?invoice_id=eq.${inv.id}&description=eq.${encodeURIComponent(creditDesc)}&select=id&limit=1`)
-          if (!existing.length) {
-            credit = Math.min(credit, newTotal) // never push the invoice negative
-            if (credit > 0) {
-              const last = await sbGet(`invoice_line_items?invoice_id=eq.${inv.id}&select=position&order=position.desc.nullslast&limit=1`)
-              await sbPost("invoice_line_items", {
-                invoice_id: inv.id, description: creditDesc, quantity: 1,
-                unit_price: -credit, amount: -credit, position: ((last[0]?.position ?? -1) + 1),
-              })
-              const subtotal = Number(inv.subtotal || 0) - credit
-              newTotal = Math.max(0, subtotal - Number(inv.discount || 0))
-              await sbPatch(`invoices?id=eq.${inv.id}`, { subtotal, total: newTotal })
-              credited++
-            }
-          }
-        }
-
-        if (newTotal <= 0) {
-          await sbPatch(`invoices?id=eq.${inv.id}`, { status: "paid", paid_at: new Date().toISOString(), payment_method: "credit", payment_note: "Total covered by credits" })
-          continue
-        }
+        // ---- 5th-week-free credit: REMOVED 2026-12-01 ----
+        // The old logic credited one week of service per property onto EVERY
+        // open invoice the customer had (any age, any type — including
+        // one-time junk invoices), capped at the invoice total. Monthly
+        // invoices are billed at a flat rate that already excludes the 5th
+        // pickup week, so the credit double-dipped: 38 bad credits totaling
+        // $1,854.50 on the Oct 1 / Nov 1 / Dec 1 runs, including invoices
+        // zeroed to $0 and marked paid with nothing collected. Randy
+        // (owner-confirmed): nobody is ever billed a 5th week, so no credit
+        // may ever fire. If a future pricing model needs a recurring credit,
+        // it must be scoped to the current month's subscription invoice only.
+        const newTotal = Number(inv.total || 0)
 
         // ---- charge the saved card (off-session, merchant-initiated) ----
         const cents = Math.round(newTotal * 100)
