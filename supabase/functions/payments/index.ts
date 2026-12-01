@@ -169,8 +169,10 @@ type RunSettings = {
   run_api_key?: string | null
   run_api_key_expires_at?: string | null
   run_env?: string | null
-  // ACH rail (separate MID under the ISV credentials Run provided on
-  // 2026-11-30). Same mint/cache pattern as the card columns above.
+  // ACH rail: run_ach_mid is the charge target for payment_kind 'ach'.
+  // run_ach_public_key lives here too but is served by the portal fn for
+  // Runner.js rendering. The ISV api/refresh tokens turned out NOT to work on
+  // the merchant refresh endpoint — charging reuses the merchant token above.
   run_ach_mid?: string | null
   run_ach_public_key?: string | null
   run_ach_refresh_token?: string | null
@@ -234,7 +236,12 @@ async function runKeyRefresh(env: string, apiKey: string | null, refreshToken: s
 }
 
 // Return a live bearer token, refreshing first if the cached api_key is near
-// expiry. Mutates app_settings with the new key on refresh.
+// expiry. Mutates app_settings with the new key on refresh. This merchant
+// token is authorized for EVERY MID under the ISV — verified 2026-11-30 by
+// probing /api/v1/charge with the ACH MID (empty body → "Missing required
+// fields", i.e. past authorization). So ACH charges reuse it and only swap
+// the MID; no separate ISV token flow exists on the merchant refresh
+// endpoint (ISV api/refresh keys get "Key not found"/"Access denied" there).
 async function getAccessToken(s: RunSettings): Promise<{ token: string; mid: string; env: string }> {
   const mid = s.run_mid || ""
   const env = s.run_env === "uat" ? "uat" : "production"
@@ -249,35 +256,16 @@ async function getAccessToken(s: RunSettings): Promise<{ token: string; mid: str
   return { token: d.api_key, mid, env }
 }
 
-// ACH twin of getAccessToken: mints from the ISV-level run_ach_refresh_token
-// against the ACH MID and caches into the run_ach_* columns. The ACH MID is a
-// separate merchant account from the card MID, and Run's ISV credentials are
-// the supported way to charge it (Francesca, 2026-11-30).
-async function getAchAccessToken(s: RunSettings): Promise<{ token: string; mid: string; env: string }> {
-  const mid = s.run_ach_mid || ""
-  const env = s.run_env === "uat" ? "uat" : "production"
-  if (!mid || !s.run_ach_refresh_token) throw new Error("ACH payments aren't configured yet — please pay by card or contact us.")
-  const exp = s.run_ach_api_key_expires_at ? new Date(s.run_ach_api_key_expires_at).getTime() : 0
-  const fiveMin = 5 * 60 * 1000
-  if (s.run_ach_api_key && exp - Date.now() > fiveMin) {
-    return { token: s.run_ach_api_key, mid, env }
-  }
-  const d = await runKeyRefresh(env, s.run_ach_api_key || null, s.run_ach_refresh_token)
-  await persistRunTokens(d, "run_ach_")
-  return { token: d.api_key, mid, env }
-}
-
 // A Run refresh consumes the stored refresh token — if this write silently
 // failed the successor would be lost forever and every fn would 401. Back it
 // up to run_webhook_events (service-role only) on failure so it can be
-// recovered. `prefix` is "" for the card rail columns (run_api_key, …) and
-// "run_ach_" for the ACH rail (run_ach_api_key, …).
-async function persistRunTokens(d: Record<string, unknown>, prefix: "" | "run_ach_" = "") {
+// recovered.
+async function persistRunTokens(d: Record<string, unknown>) {
   const body = {
-    [`${prefix}api_key`]: d.api_key,
-    [`${prefix}refresh_token`]: d.refresh_token,
-    [`${prefix}api_key_expires_at`]: new Date(Number(d.api_key_expires_at) * 1000).toISOString(),
-    [`${prefix}refresh_token_expires_at`]: new Date(Number(d.refresh_token_expires_at) * 1000).toISOString(),
+    run_api_key: d.api_key,
+    run_refresh_token: d.refresh_token,
+    run_api_key_expires_at: new Date(Number(d.api_key_expires_at) * 1000).toISOString(),
+    run_refresh_token_expires_at: new Date(Number(d.refresh_token_expires_at) * 1000).toISOString(),
   }
   const r = await fetch(`${SUPABASE_URL}/rest/v1/app_settings?id=eq.1`, { method: "PATCH", headers: restHeaders, body: JSON.stringify(body) })
   if (!r.ok) {
@@ -1152,13 +1140,14 @@ Deno.serve(async (req) => {
       const settings = await getSettings()
       // ACH (bank account): the browser tokenized routing/account numbers with
       // Runner.js's bank form; we charge the account_token with ACH entry-class
-      // fields (https://docs.runpayments.io/docs/guides/payments/ach-payments)
-      // against the ACH MID using the ISV-level credentials. No surcharge, no
-      // expiry/CVN/ZIP, no card vaulting.
+      // fields (https://docs.runpayments.io/docs/guides/payments/ach-payments).
+      // No surcharge, no expiry/CVN/ZIP, no card vaulting. The merchant bearer
+      // token is authorized across all of our ISV's MIDs (probe-verified), so
+      // ACH charges reuse it and only the MID changes.
       const isAch = body.payment_kind === "ach"
-      // Mint only the rail we're charging on — an ACH pay must not depend on
-      // the card MID's token (and vice versa).
-      const { token, mid, env } = isAch ? await getAchAccessToken(settings) : await getAccessToken(settings)
+      const { token, mid: cardMid, env } = await getAccessToken(settings)
+      const mid = isAch ? (settings.run_ach_mid || "") : cardMid
+      if (isAch && !mid) return json({ error: "ACH payments aren't configured yet — please pay by card or contact us." }, 400)
       const cust = (await sbGet(`customers?id=eq.${inv.customer_id}&select=id,name,email,phone,run_vault_id,run_vault_holder_id,run_card_zip`))[0] || {}
 
       const chargeBody: ChargeBody = {
@@ -1220,12 +1209,10 @@ Deno.serve(async (req) => {
         res = await runCharge(env, token, chargeBody)
       } catch (e) {
         // A stale cached api_key comes back as a 401 — force one refresh and
-        // retry the charge before giving up (on the same rail: ACH stays ACH).
+        // retry the charge before giving up.
         const msg = e instanceof Error ? e.message : String(e)
         if (/\b401\b/.test(msg)) {
-          const fresh = isAch
-            ? await getAchAccessToken({ ...settings, run_ach_api_key_expires_at: null })
-            : await getAccessToken({ ...settings, run_api_key_expires_at: null })
+          const fresh = await getAccessToken({ ...settings, run_api_key_expires_at: null })
           res = await runCharge(fresh.env, fresh.token, chargeBody)
         } else {
           throw e
