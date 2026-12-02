@@ -8,6 +8,7 @@ import { scheduleHitsDate, loadDayOverrides, loadPendingNewProperties, loadToday
 import { updateProperty } from '../lib/customersData.js'
 import { logActivity } from '../lib/activityData.js'
 import { loadOpenRequests, subscribeOpenRequests } from '../lib/requestsData.js'
+import { supabase } from '../lib/supabaseClient.js'
 import RequestTriage from '../components/RequestTriage.jsx'
 import { sendSms } from '../lib/smsData.js'
 
@@ -50,6 +51,7 @@ export default function Dashboard({ app }) {
   const [triageOpen, setTriageOpen] = useState(false)
   const [pendingNew, setPendingNew] = useState([]) // new properties not yet on a route
   const [todayStops, setTodayStops] = useState([]) // ACTUAL stops on today's routes (same data Routes shows)
+  const [openCredits, setOpenCredits] = useState([]) // customers with open credit on file (mig 0079)
   // Invoice KPI range — month-to-date by default, remembered per user/browser
   // (Randy wants month, Matt wants year/quarter; each keeps their own).
   const [invPreset, setInvPreset] = useState(() => {
@@ -73,6 +75,13 @@ export default function Dashboard({ app }) {
     setSchedules(s)
     setOverrides(ov)
     setTodayStops(ts)
+    // Open credits — if the table isn't migrated yet this fails quietly.
+    supabase
+      .from('credits')
+      .select('customer_id, amount, reason, created_at')
+      .eq('status', 'open')
+      .then(({ data }) => setOpenCredits(data || []))
+      .catch(() => setOpenCredits([]))
   }
 
   useEffect(() => {
@@ -120,6 +129,27 @@ export default function Dashboard({ app }) {
   const [zipSmsBusy, setZipSmsBusy] = useState(null)
   const [zipSmsSent, setZipSmsSent] = useState({})
   const [zipSmsErr, setZipSmsErr] = useState('')
+
+  // Customers with open credit on file (mig 0079) — a credit never announces
+  // itself mid-draft, so this panel is the staff's notice at billing time.
+  // One row per customer, summed across their open credit rows.
+  const creditHolders = useMemo(() => {
+    const byCust = new Map()
+    for (const cr of openCredits) {
+      const cur = byCust.get(cr.customer_id) || { amount: 0, reasons: [] }
+      cur.amount = round2(cur.amount + Number(cr.amount || 0))
+      if (cr.reason) cur.reasons.push(cr.reason)
+      byCust.set(cr.customer_id, cur)
+    }
+    return [...byCust.entries()]
+      .map(([customerId, v]) => {
+        const c = customers.find((x) => x.id === customerId)
+        return { customerId, name: c?.name || 'Unknown client', amount: v.amount, reasons: v.reasons }
+      })
+      .filter((r) => r.amount > 0)
+      .sort((a, b) => b.amount - a.amount)
+  }, [openCredits, customers])
+  const creditTotal = useMemo(() => round2(creditHolders.reduce((s, r) => s + r.amount, 0)), [creditHolders])
   async function sendZipRequest(c) {
     const link = `${window.location.origin}/?portal=${c.portal_slug || ''}`
     const first = (c.contactName || c.name || 'there').split(' ')[0]
@@ -288,6 +318,34 @@ export default function Dashboard({ app }) {
             )
           })}
           {zipSmsErr && <div style={{ marginTop: 8, fontSize: 12, color: '#9a2c1e' }}>{zipSmsErr}</div>}
+        </div>
+      )}
+
+      {/* Open credits on file — issued from flagged mistakes on paid invoices.
+          Auto-applies to one-time invoices; Loura applies them to monthly
+          drafts with the 🧾 Apply credit button when sending. */}
+      {!loading && creditHolders.length > 0 && (
+        <div style={{ marginBottom: 16, background: '#eef7f1', border: '1px solid #cfe7da', borderRadius: 12, padding: '13px 16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+            <div style={{ width: 30, height: 30, borderRadius: 8, background: '#d7ebdf', color: '#1f7a4d', display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none', fontWeight: 700 }}>🧾</div>
+            <div style={{ flex: 1, fontSize: 13, color: '#2c5e43', lineHeight: 1.4 }}>
+              <b>{money(creditTotal)} in open credits across {creditHolders.length} client{creditHolders.length === 1 ? '' : 's'}</b> — shown on each client’s portal and auto-applied to their next one-time invoice. On monthly drafts, use “🧾 Apply credit” when sending.
+            </div>
+            <button onClick={() => go('invoices')} style={{ flex: 'none', background: '#fff', color: '#1f7a4d', border: '1px solid #cfe7da', borderRadius: 8, padding: '7px 13px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>Invoices →</button>
+          </div>
+          {creditHolders.map((r) => (
+            <div key={r.customerId} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 0', borderTop: '1px solid #d7ebdf' }}>
+              <div style={{ flex: 1, minWidth: 220 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                  <span style={{ fontWeight: 700, fontSize: 13 }}>{r.name}</span>
+                  <span style={{ fontFamily: MONO, fontSize: 9.5, fontWeight: 700, color: '#1f7a4d', background: '#d7ebdf', padding: '1px 5px', borderRadius: 4 }}>CREDIT</span>
+                </div>
+                {r.reasons.length > 0 && <div style={{ fontSize: 11.5, color: '#6d8a7b', marginTop: 2 }}>{r.reasons[0]}{r.reasons.length > 1 ? ` · +${r.reasons.length - 1} more` : ''}</div>}
+              </div>
+              <div style={{ fontFamily: MONO, fontWeight: 700, fontSize: 14, color: '#1f7a4d' }}>{money(r.amount)}</div>
+              <button onClick={() => app.openClient(r.customerId)} style={{ background: '#fff', color: '#1f7a4d', border: '1px solid #cfe7da', borderRadius: 8, padding: '7px 13px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Open client</button>
+            </div>
+          ))}
         </div>
       )}
 
