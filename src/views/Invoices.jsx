@@ -34,6 +34,7 @@ import {
   markInvoiceAsCredit,
   loadOpenCredit,
   applyCreditToInvoice,
+  clearInvoiceMistakes,
 } from '../lib/invoicesData.js'
 import { loadStopPhotos } from '../lib/photosData.js'
 import { currentActorName } from '../lib/activityData.js'
@@ -403,6 +404,21 @@ export default function Invoices({ app }) {
     const who = await currentActorName().catch(() => null)
     await markInvoiceAsCredit(cur, who)
   })
+  // Undo a mistaken "Credit or Refund needed" — the lines were actually fine.
+  const onUndoCredit = () => action(async () => {
+    if (!window.confirm(`Clear the "Credit or Refund needed" marking on ${cur.number}? The flagged lines go back to normal.`)) return
+    const who = await currentActorName().catch(() => null)
+    await clearInvoiceMistakes(cur, who)
+  })
+  // Correction invoices name the original they fix ("Billing correction:
+  // invoice INV-XXXX was undercharged…") — surface it for a side-by-side check
+  // before crediting. The full invoice list (with line items) is already loaded.
+  const refInv = useMemo(() => {
+    if (!cur) return null
+    const m = /invoice (INV-\d+) was undercharged/.exec(cur.notes || '')
+    if (!m) return null
+    return invoices.find((i) => i.number === m[1]) || { number: m[1], missing: true }
+  }, [cur, invoices])
   // Apply the customer's open credit balance to a DRAFT invoice.
   const [openCredit, setOpenCredit] = useState(0)
   useEffect(() => {
@@ -749,7 +765,7 @@ export default function Invoices({ app }) {
               Select an invoice, or create a new one.
             </div>
           )}
-          {cur && <InvoiceDetail inv={cur} settings={settings} paymentsOk={paymentsOk} busy={busy} onEdit={() => openEdit(cur)} onMarkPaid={onMarkPaid} onSendSms={onSendSms} onSendEmail={onSendEmail} onSendBoth={onSendBoth} onSchedule={openSchedule} pendingSends={pendingSends} onCancelSend={onCancelSend} onDelete={onDelete} onArchive={onArchive} onTakePayment={payCfg ? () => setTakePay(true) : null} onAddPhotos={() => setPhotosOpen(true)} onEditBillTo={onEditBillTo} onMerge={openMerge} onDownloadPdf={onDownloadPdf} onFlagMistake={onFlagMistake} onMarkCredit={onMarkCredit} onApplyCredit={openCredit > 0 ? onApplyCredit : null} openCredit={openCredit} />}
+          {cur && <InvoiceDetail inv={cur} settings={settings} paymentsOk={paymentsOk} busy={busy} onEdit={() => openEdit(cur)} onMarkPaid={onMarkPaid} onSendSms={onSendSms} onSendEmail={onSendEmail} onSendBoth={onSendBoth} onSchedule={openSchedule} pendingSends={pendingSends} onCancelSend={onCancelSend} onDelete={onDelete} onArchive={onArchive} onTakePayment={payCfg ? () => setTakePay(true) : null} onAddPhotos={() => setPhotosOpen(true)} onEditBillTo={onEditBillTo} onMerge={openMerge} onDownloadPdf={onDownloadPdf} onFlagMistake={onFlagMistake} onMarkCredit={onMarkCredit} onUndoCredit={onUndoCredit} onApplyCredit={openCredit > 0 ? onApplyCredit : null} openCredit={openCredit} refInv={refInv} onOpenRef={refInv && refInv.id ? () => setSelId(refInv.id) : null} />}
         </div>
       </div>
 
@@ -1070,7 +1086,7 @@ function useStopNoteMap(stopIds) {
   return byStop
 }
 
-function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, onSendSms, onSendEmail, onSendBoth, onSchedule, pendingSends, onCancelSend, onDelete, onArchive, onTakePayment, onAddPhotos, onEditBillTo, onMerge, onDownloadPdf, onFlagMistake, onMarkCredit, onApplyCredit, openCredit }) {
+function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, onSendSms, onSendEmail, onSendBoth, onSchedule, pendingSends, onCancelSend, onDelete, onArchive, onTakePayment, onAddPhotos, onEditBillTo, onMerge, onDownloadPdf, onFlagMistake, onMarkCredit, onUndoCredit, onApplyCredit, openCredit, refInv, onOpenRef }) {
   const meta = STATUS_META[inv.status] || STATUS_META.draft
   const company = settings || {}
   const contactBits = [company.company_phone, company.company_email, company.company_address].filter(Boolean)
@@ -1217,6 +1233,57 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
           {inv.tipAmount > 0 && <TotalRow label="Charged (with tip)" value={money(inv.total + inv.tipAmount)} bold />}
         </div>
 
+        {/* Side-by-side with the invoice this correction references — the
+            notes say "Billing correction: invoice INV-XXXX was undercharged…".
+            Lets Loura confirm the charge was actually good before flagging. */}
+        {refInv && (
+          <div style={{ marginTop: 14, border: '1px solid #e6eae6', borderRadius: 11, overflow: 'hidden' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', background: '#f7f9f7', borderBottom: '1px solid #e6eae6' }}>
+              <span style={{ fontSize: 13 }}>🔍</span>
+              <div style={{ flex: 1, fontSize: 12, color: '#5d6b63' }}>
+                <b>Correcting {refInv.number}</b> — compare both sides before flagging or crediting
+              </div>
+              {onOpenRef && <button onClick={onOpenRef} style={{ background: '#fff', border: '1px solid #cfe0d5', color: '#1f7a4d', borderRadius: 8, padding: '5px 11px', fontSize: 11.5, fontWeight: 600, cursor: 'pointer' }}>Open {refInv.number} →</button>}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
+              <div style={{ padding: '10px 12px', borderRight: '1px solid #e6eae6' }}>
+                <div style={{ fontFamily: MONO, fontSize: 9.5, letterSpacing: '.08em', color: '#9aa69e', marginBottom: 6 }}>ORIGINAL — {refInv.number}</div>
+                {refInv.missing ? (
+                  <div style={{ fontSize: 12, color: '#9aa69e' }}>Not in the loaded list — open it by number.</div>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>
+                      <span style={{ fontFamily: MONO, fontSize: 9.5, fontWeight: 700, color: (STATUS_META[refInv.status] || STATUS_META.draft).color, background: (STATUS_META[refInv.status] || STATUS_META.draft).bg, padding: '1px 6px', borderRadius: 4 }}>{(STATUS_META[refInv.status] || STATUS_META.draft).label.toUpperCase()}</span>
+                      <span style={{ fontSize: 11, color: '#9aa69e' }}>{refInv.issueDate ? fmtDate(refInv.issueDate) : ''}</span>
+                    </div>
+                    {(refInv.items || []).map((it) => (
+                      <div key={it.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 12, padding: '3px 0', borderBottom: '1px dashed #f0f2ef' }}>
+                        <span style={{ color: '#1a2420', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.title || it.description || '—'}</span>
+                        <span style={{ fontFamily: MONO, color: '#5d6b63', flex: 'none' }}>{money(it.amount)}</span>
+                      </div>
+                    ))}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, fontWeight: 700, paddingTop: 6 }}>
+                      <span>Total</span><span style={{ fontFamily: MONO }}>{money(refInv.total)}</span>
+                    </div>
+                  </>
+                )}
+              </div>
+              <div style={{ padding: '10px 12px' }}>
+                <div style={{ fontFamily: MONO, fontSize: 9.5, letterSpacing: '.08em', color: '#9aa69e', marginBottom: 6 }}>THIS CORRECTION — {inv.number}</div>
+                {(inv.items || []).map((it) => (
+                  <div key={it.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 12, padding: '3px 0', borderBottom: '1px dashed #f0f2ef' }}>
+                    <span style={{ color: '#1a2420', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.title || it.description || '—'}</span>
+                    <span style={{ fontFamily: MONO, color: '#5d6b63', flex: 'none' }}>{money(it.amount)}</span>
+                  </div>
+                ))}
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, fontWeight: 700, paddingTop: 6 }}>
+                  <span>Collected</span><span style={{ fontFamily: MONO }}>{money(inv.total)}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* how it was paid (manual mark-paid or Card for gateway charges) */}
         {inv.status === 'paid' && (inv.paymentMethod || inv.paymentNote) && (
           <div style={{ marginTop: 10, background: '#e7f1eb', border: '1px solid #cfe7da', borderRadius: 9, padding: '8px 12px', fontSize: 12, color: '#1f7a4d' }}>
@@ -1356,7 +1423,10 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
         )}
         {inv.status !== 'paid' && <button onClick={onMarkPaid} disabled={busy} style={{ background: '#1f7a4d', color: '#fff', border: 'none', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>Mark paid</button>}
         {inv.status === 'paid' && inv.creditStatus === 'needed' && (
-          <button onClick={onMarkCredit} disabled={busy} title="Issue a credit for the flagged lines — it appears on the customer's portal and is applied to their next invoice" style={{ background: '#fff', border: '1px solid #ecc89a', color: '#8a6320', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🧾 Mark as credit</button>
+          <>
+            <button onClick={onMarkCredit} disabled={busy} title="Issue a credit for the flagged lines — it appears on the customer's portal and is applied to their next invoice" style={{ background: '#fff', border: '1px solid #ecc89a', color: '#8a6320', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🧾 Mark as credit</button>
+            <button onClick={onUndoCredit} disabled={busy} title="The flagged lines were actually correct — clear the marking" style={{ background: '#fff', border: '1px solid #dde2dd', color: '#5d6b63', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>↩ Undo</button>
+          </>
         )}
         {inv.status === 'draft' && onApplyCredit && (
           <button onClick={onApplyCredit} disabled={busy} title="Apply the customer's open credit balance as a line item on this draft" style={{ background: '#fff', border: '1px solid #cfe0d5', color: '#1f7a4d', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🧾 Apply credit ({money(openCredit)})</button>
