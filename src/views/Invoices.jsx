@@ -52,12 +52,22 @@ const STATUS_META = {
   paid: { label: 'Paid', color: '#1f7a4d', bg: '#e7f1eb' },
   void: { label: 'Void', color: '#9a2c1e', bg: '#fdecea' },
 }
-const FILTERS = [['all', 'All'], ['draft', 'Draft'], ['sent', 'Sent'], ['paid', 'Paid'], ['tipped', '🎁 Tipped'], ['archived', '🗄 Archived']]
+const FILTERS = [['all', 'All'], ['draft', 'Draft'], ['sent', 'Sent'], ['paid', 'Paid'], ['tipped', '🎁 Tipped'], ['dec1', '⚠ Dec 1 corrections'], ['archived', '🗄 Archived']]
 // Today as a LOCAL date — toISOString() would return the UTC date (a day
 // ahead after 8 PM Eastern).
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 const blankLine = () => ({ title: '', description: '', quantity: 1, unitPrice: '' })
 const blankForm = () => ({ customerId: '', issueDate: today(), dueDate: '', notes: '', discount: '', billToName: '', billToEmail: '', billToPhone: '', items: [blankLine()] })
+
+// The Dec 1, 2026 billing-correction set (40 invoices): 38 correction invoices
+// created by the collect run ("Billing correction: invoice X was undercharged
+// by a $Y "5th week free" credit applied in error…", INV-1527–INV-1564 — 36
+// charged, INV-1557/INV-1562 still open, cards missing billing ZIP) plus
+// INV-1521 and INV-1103, zeroed by the same error and re-billed in full
+// ("Reopened 2026-12-01…"). Identified from the data, not hardcoded numbers.
+const isDec1Correction = (i) =>
+  /was undercharged by a \$[\d.]+ "5th week free" credit/.test(i.notes || '') ||
+  String(i.paymentNote || '').startsWith('Reopened 2026-12-01')
 
 // Junk/Waste line tags — the Invoicing boards are combined (one list for both
 // lines) and each row carries its line instead of the whole page switching.
@@ -193,6 +203,13 @@ export default function Invoices({ app }) {
   ), [dateFiltered, lineFilter])
 
   const list = useMemo(() => {
+    // Dec 1 corrections: identified from the invoice text, and NOT date-range
+    // filtered — the set must come up whole regardless of the KPI preset.
+    if (filter === 'dec1') {
+      const rows = invoices.filter((i) => (lineFilter === 'all' || i.businessLine === lineFilter) && isDec1Correction(i))
+      const q = search.trim().toLowerCase()
+      return q ? rows.filter((i) => `${i.customerName || ''} ${i.number || ''}`.toLowerCase().includes(q)) : rows
+    }
     // Archived invoices live behind their own filter — every other view
     // (incl. 'all') hides them so old mistakes don't clutter daily work.
     if (filter === 'archived') {
