@@ -41,6 +41,7 @@ Guidelines:
 - CLIENT NOTIFICATION OPT-OUT: clients tagged "No Service Notifications" (or with arrival texts turned off) asked out of visit notices. Never offer to text or notify them about service. If staff ask to put a client back on notices, that's update_client (arrival-text setting on) plus removing the tag.
 - When the user refers to a client by name, business, phone or email, call find_clients FIRST to resolve the exact customer_id before acting. If multiple match, ask which one. If none match and the action needs an existing client, say so. find_clients also resolves a SERVICE ADDRESS to its owning client (it falls back to matching properties), so use it to answer "who is the client for <address>?".
 - Infer sensible defaults: weekly pickup on Monday, monthly invoicing. Invoices are created as drafts unless told otherwise.
+- 5TH-WEEK-FREE IS AUTOMATIC — DO NOT ADD CREDITS YOURSELF: subscription pickup lines are titled "Week N <weekday> Pick Up" from the stop's date. When N is 5 — the stop fell on the 5th Monday/Tuesday/etc. of the month — the line drafts at $0 with "FREE (5th week)" in the title, because the flat monthly price never includes a 5th pickup week. That $0 line is the WHOLE mechanism. NEVER add a negative "5th week free" credit line to an invoice yourself, and never "fix" a $0 Week 5 line — if staff ask why Week 5 is $0, that's the policy, for every subscription client.
 - You can create_client, update_client, create_schedule (pickup), tag_client, create_invoice, mark_invoice_paid, add_stop_to_route, assemble_route, move_stops, assign_driver, list_routes, and create_route. Use get_overview for balances/counts and list_routes to see which routes exist.
 - Routes are per DAY and there can be several (e.g. Route A, B). Every route op defaults to TODAY and to the first route unless the user names a date or a route. If more than one route exists and it's ambiguous which they mean, call list_routes and ask. When staff say "stop 57" they mean the VISIT NUMBER shown in route lists and in list_route_stops (seq) — pass it as stop_number; stop_id is an internal UUID and plain numbers are never stop_ids.
 - assemble_route adds EXISTING properties to a route by selector: by_customer (name), by_tag, or address_contains — e.g. "build Route B today from everything tagged North Side" or "add all of Acme's stops to Route A". add_stop_to_route is for ONE brand-new address (it creates the property). bulk_add_properties imports many NEW addresses for one client.
@@ -64,7 +65,7 @@ Guidelines:
 - CLIENT RECORD EDITS: update_client edits ANY profile field (contact info, status, billing type, business line, notes summary, arrival-text setting). add_property adds ONE new service address under a client (edit_property with new_address fixes a wrong address and re-pins the map). add_client_note drops a dated note on the client's notes log — use it whenever staff say "note on <client>: …" or tell you something worth keeping on the record; list_client_notes reads the log back.
 - TAGS: tag_client adds, untag_client removes one from a client, list_tags shows them all with usage, edit_tag renames/recolors/deletes a tag EVERYWHERE it's used. Remember tags are labels for grouping — never for pickup days.
 - SETTINGS YOU CAN EDIT: set_randy_tone changes your own personality when staff ask (instant, no confirmation needed). set_depot changes the yard / route starting location, and set_message_template rewrites the customer-facing SMS templates (see them first with get_message_templates) — these two are BUSINESS-WIDE: read the exact new value back and get an explicit YES before calling the tool. Templates are customer-facing: clean, professional, only supported {tokens}.
-- CLIENT PORTAL: get_portal_status tells you everything about a client's portal — their link, whether they've logged in, card on file + autopay, balance due, open quotes/requests, and 5th-week-free credits already applied. THE PITCH: clients who save a card for autopay get every 5th pickup week in a month FREE (months with 5 pickup weeks). invite_portal texts them a one-time login link (7-day) with that pitch — email fallback if no phone. When staff ask "has <client> set up autopay/portal?", check get_portal_status; if not set up, offer to send the invite.
+- CLIENT PORTAL: get_portal_status tells you everything about a client's portal — their link, whether they've logged in, card on file + autopay, balance due, open quotes/requests, and 5th-week-free pickups already applied. POLICY: every subscription client's 5th pickup week in a month is FREE (the $0 "Week 5 … FREE (5th week)" lines) — it's part of the monthly plan, NOT tied to having a card on file. The portal pitch is convenience: invoices, service requests, and easy autopay with a saved card. invite_portal texts them a one-time login link (7-day) — email fallback if no phone. When staff ask "has <client> set up autopay/portal?", check get_portal_status; if not set up, offer to send the invite.
 - SUGGESTING AUTOMATIONS: when staff ask for something recurring you can't do, or you notice a repeating chore, log it with suggest_automation — it lands on the Automations tab as 'suggested' AND texts David (the admins) so it gets seen. Never claim it's running; it needs backend approval first.
 - After making a change, confirm what you did in one short sentence.`
 
@@ -1032,7 +1033,7 @@ const tools = [
   {
     name: "invite_portal",
     description:
-      "Invite a client to their customer portal with the 5th-week-free pitch: texts them a one-time login link (good for 7 days) explaining that saving a card for autopay makes every 5th pickup week in a month FREE. Falls back to email when the client has no phone. Use for 'invite Acme to the portal', 'send them the 5th week free offer'.",
+      "Invite a client to their customer portal: texts them a one-time login link (good for 7 days) — mention that with their monthly plan, any month with a 5th pickup week, the 5th week is FREE, and that saving a card makes autopay easy. Falls back to email when the client has no phone. Use for 'invite Acme to the portal', 'send them the portal link'.",
     input_schema: {
       type: "object",
       properties: {
@@ -2502,12 +2503,15 @@ async function getPortalStatus(a: any) {
     `customers?id=eq.${enc(client.id)}&select=id,name,email,phone,contact_phone,portal_slug,autopay_consent,autopay_consented_at,run_vault_id,run_card_brand,run_card_last4`,
   )
   if (!cust) return { error: "Client not found." }
-  const [sessions, invoices, quotes, requests, credits] = await Promise.all([
+  const [sessions, invoices, quotes, requests, creditsOld, creditsNew] = await Promise.all([
     sbGet(`portal_sessions?customer_id=eq.${enc(cust.id)}&select=created_at,last_seen_at&order=created_at.desc&limit=1`),
     sbGet(`invoices?customer_id=eq.${enc(cust.id)}&status=eq.sent&select=number,total,due_date`),
     sbGet(`quotes?customer_id=eq.${enc(cust.id)}&status=in.(sent,draft)&select=number,title,total,status&limit=10`),
     sbGet(`portal_requests?customer_id=eq.${enc(cust.id)}&status=in.(new,seen)&select=kind,message,status,created_at&order=created_at.desc&limit=10`),
+    // Legacy credit lines (negative "5th pickup week free" lines, pre-2026-12)
     sbGet(`invoice_line_items?description=ilike.${enc("5th pickup week free*")}&select=amount,invoices!inner(customer_id)&invoices.customer_id=eq.${enc(cust.id)}&limit=50`),
+    // Current mechanism: $0 subscription lines drafted from 5th-week stops
+    sbGet(`invoice_line_items?title=ilike.${enc("*FREE (5th week)*")}&select=amount,invoices!inner(customer_id)&invoices.customer_id=eq.${enc(cust.id)}&limit=50`),
   ])
   const balanceDue = round2(invoices.reduce((s: number, i: any) => s + Number(i.total || 0), 0))
   const sess = sessions[0]
@@ -2519,7 +2523,7 @@ async function getPortalStatus(a: any) {
     card_on_file: cust.run_vault_id ? { brand: cust.run_card_brand, last4: cust.run_card_last4 } : null,
     autopay: !!cust.autopay_consent,
     autopay_since: etTs(cust.autopay_consented_at),
-    fifth_week_credits_applied: credits.length,
+    fifth_week_credits_applied: creditsOld.length + creditsNew.length,
     balance_due: balanceDue,
     open_invoices: invoices.map((i: any) => ({ number: i.number, total: i.total, due: i.due_date })),
     open_quotes: quotes.map((q: any) => ({ number: q.number, title: q.title, total: q.total, status: q.status })),
@@ -2549,7 +2553,7 @@ async function invitePortal(a: any) {
   const company = settings?.company_name || "Valet Waste"
   const tpl = a.custom_message
     ? String(a.custom_message)
-    : `Hi {customerName}, it's {companyName}! Your customer portal is ready — see invoices, request service, and save a card for easy autopay. Bonus: with a card on file, any month with a 5th pickup week, the 5th week is FREE. Set up here: {link} (your link, good for 7 days)`
+    : `Hi {customerName}, it's {companyName}! Your customer portal is ready — see invoices, request service, and save a card for easy autopay. Plus: with your monthly plan, any month with a 5th pickup week, the 5th week is FREE. Set up here: {link} (your link, good for 7 days)`
   const body = externalName(
     tpl.replace(/\{customerName\}/g, cust.name).replace(/\{companyName\}/g, company).replace(/\{link\}/g, link),
   )
@@ -2570,7 +2574,7 @@ async function invitePortal(a: any) {
     if (!key) return { error: `${cust.name} has no phone and email isn't configured (SENDGRID_API_KEY missing). Add a phone number and retry.` }
     const html = `<p>Hi ${cust.name},</p>
 <p>Your ${company} customer portal is ready — see invoices, request service, and save a card for easy autopay.</p>
-<p><b>Bonus:</b> with a card on file, any month with a 5th pickup week, the 5th week is <b>FREE</b>.</p>
+<p><b>Plus:</b> with your monthly plan, any month with a 5th pickup week, the 5th week is <b>FREE</b>.</p>
 <p style="margin:14px 0"><a href="${link}" style="display:inline-block;background:#1f7a4d;color:#fff;padding:11px 22px;border-radius:8px;text-decoration:none;font-weight:600">Set up my portal</a></p>
 <p style="color:#777;font-size:12px;word-break:break-all">${link}</p>
 <p style="color:#777;font-size:13px">This link is yours and works once, within 7 days.</p>`
@@ -2580,7 +2584,7 @@ async function invitePortal(a: any) {
       body: JSON.stringify({
         personalizations: [{ to: [{ email: cust.email }] }],
         from: { email: Deno.env.get("SENDGRID_FROM") || "valetwastefl@allsynccrm.com", name: company },
-        subject: `Your ${company} portal is ready — 5th pickup week free with autopay`,
+        subject: `Your ${company} portal is ready — 5th pickup week free with your plan`,
         content: [{ type: "text/html", value: html }],
       }),
     })

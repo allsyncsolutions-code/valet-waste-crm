@@ -12,9 +12,13 @@
 // 2026-11-29 after discovering the auto-bill hook had never been wired into
 // the mobile Routes completion flow (only MyDay, which drivers don't use) —
 // November 2026 and earlier are hand-built in the CRM and must not receive
-// auto-lines, and the per-visit format needs owner sign-off before it bills
-// (December 2026 has five Tuesdays/Wednesdays, which per-visit lines would
-// charge as a 5th week — a billing model the business doesn't use).
+// auto-lines.
+//
+// 5TH-WEEK-FREE (owner decision 2026-12-02): a subscription pickup falling on
+// the 5th occurrence of its weekday in a month is FREE — Randy's flat monthly
+// price never includes a 5th pickup week. The line still drafts (photos and
+// service history ride on it) but at $0 with "FREE (5th week)" in the title,
+// exactly how a driver would read it off the calendar.
 //
 // Two shapes:
 //  • ONE-TIME stop (route_stops.job_price / job_title set — junk removal etc.
@@ -25,8 +29,8 @@
 //    before it fires.
 //  • SUBSCRIPTION stop: appends one line ("Week 2 Fri Pick Up" — week-of-month
 //    + weekday from routes.service_date) to the customer's current-month draft
-//    invoice, at the property's per-pickup price. Same pattern the lawn cron
-//    uses.
+//    invoice, at the property's per-pickup price — $0 when it's a 5th-week
+//    occurrence. Same pattern the lawn cron uses.
 //
 // Deploy with JWT verification OFF (clients call with the anon key):
 //   supabase functions deploy stop-billing --no-verify-jwt
@@ -150,10 +154,18 @@ async function draftStopLine(stopId: string, byName?: string | null) {
       return { ok: false, error: "no_price", detail: "This one-time stop has no price set — add one in Plan Routes." }
     }
   } else {
-    title = subscriptionTitle(String(stop.routes?.service_date || new Date().toISOString().slice(0, 10)))
+    const serviceDate = String(stop.routes?.service_date || new Date().toISOString().slice(0, 10))
+    const d = new Date(serviceDate + "T12:00:00Z")
+    const week = Math.ceil(d.getUTCDate() / 7)
+    // 5th occurrence of the weekday in this month → free week (flat monthly
+    // price never includes it). The line still drafts at $0 so the pickup is
+    // documented and its photos stay attached.
+    const isFifthWeek = week >= 5
+    title = subscriptionTitle(serviceDate) + (isFifthWeek ? " — FREE (5th week)" : "")
     description = [prop.service || stop.service, prop.address].filter(Boolean).join(" — ") || "Service visit"
-    price = Number(prop.price)
-    if (!(price > 0)) {
+    if (isFifthWeek) description += " — 5th pickup week of the month: free with your monthly plan"
+    price = isFifthWeek ? 0 : Number(prop.price)
+    if (!isFifthWeek && !(price > 0)) {
       return { ok: false, error: "no_price", detail: "This property has no per-pickup price set." }
     }
   }
@@ -195,7 +207,9 @@ async function draftStopLine(stopId: string, byName?: string | null) {
   await logActivity(
     isOneTime
       ? `One-time job invoiced — ${title} (${money(price)}) on draft ${invoice.number}, email scheduled for tonight`
-      : `Invoiced ${title} at ${prop.address || "property"} — ${money(price)} added to draft ${invoice.number}`,
+      : price === 0
+        ? `${title} at ${prop.address || "property"} — 5th-week pickup drafted FREE on ${invoice.number} (flat monthly plan)`
+        : `Invoiced ${title} at ${prop.address || "property"} — ${money(price)} added to draft ${invoice.number}`,
     prop.customer_id, invoice.id, prop.id, byName,
   )
 
