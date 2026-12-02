@@ -28,6 +28,7 @@ import {
   attachExistingPhoto,
   loadClientServiceHistory,
   mergeInvoiceInto,
+  archiveInvoice,
   presetRange,
 } from '../lib/invoicesData.js'
 import { loadStopPhotos } from '../lib/photosData.js'
@@ -47,7 +48,7 @@ const STATUS_META = {
   paid: { label: 'Paid', color: '#1f7a4d', bg: '#e7f1eb' },
   void: { label: 'Void', color: '#9a2c1e', bg: '#fdecea' },
 }
-const FILTERS = [['all', 'All'], ['draft', 'Draft'], ['sent', 'Sent'], ['paid', 'Paid'], ['tipped', '🎁 Tipped']]
+const FILTERS = [['all', 'All'], ['draft', 'Draft'], ['sent', 'Sent'], ['paid', 'Paid'], ['tipped', '🎁 Tipped'], ['archived', '🗄 Archived']]
 // Today as a LOCAL date — toISOString() would return the UTC date (a day
 // ahead after 8 PM Eastern).
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
@@ -188,9 +189,17 @@ export default function Invoices({ app }) {
   ), [dateFiltered, lineFilter])
 
   const list = useMemo(() => {
-    let rows = filter === 'all' ? lineFiltered
-      : filter === 'tipped' ? lineFiltered.filter((i) => i.status === 'paid' && i.tipAmount > 0)
-      : lineFiltered.filter((i) => i.status === filter)
+    // Archived invoices live behind their own filter — every other view
+    // (incl. 'all') hides them so old mistakes don't clutter daily work.
+    if (filter === 'archived') {
+      const rows = lineFiltered.filter((i) => i.archivedAt)
+      const q = search.trim().toLowerCase()
+      return q ? rows.filter((i) => `${i.customerName || ''} ${i.number || ''}`.toLowerCase().includes(q)) : rows
+    }
+    const visible = lineFiltered.filter((i) => !i.archivedAt)
+    let rows = filter === 'all' ? visible
+      : filter === 'tipped' ? visible.filter((i) => i.status === 'paid' && i.tipAmount > 0)
+      : visible.filter((i) => i.status === filter)
     const q = search.trim().toLowerCase()
     const qDigits = q.replace(/\D/g, '') // phone lookups: ignore formatting
     if (q) rows = rows.filter((i) => {
@@ -428,6 +437,17 @@ export default function Invoices({ app }) {
     })
   }
 
+  async function onArchive() {
+    if (!cur) return
+    if (!window.confirm(`Archive invoice ${cur.number}?\n\nIt will be voided and hidden from the daily boards, but the full document stays in the system as history — find it any time under the 🗄 Archived filter.`)) return
+    const id = cur.id
+    const number = cur.number
+    await action(async () => {
+      const who = await currentActorName().catch(() => null)
+      await archiveInvoice(id, who)
+      setNotice(`Archived ${number} — voided and kept for history (see 🗄 Archived).`)
+    })
+  }
   function openMerge() {
     setMergeTargetId('')
     setMergeOpen(true)
@@ -673,7 +693,7 @@ export default function Invoices({ app }) {
               Select an invoice, or create a new one.
             </div>
           )}
-          {cur && <InvoiceDetail inv={cur} settings={settings} paymentsOk={paymentsOk} busy={busy} onEdit={() => openEdit(cur)} onMarkPaid={onMarkPaid} onSendSms={onSendSms} onSendEmail={onSendEmail} onSendBoth={onSendBoth} onSchedule={openSchedule} pendingSends={pendingSends} onCancelSend={onCancelSend} onDelete={onDelete} onTakePayment={payCfg ? () => setTakePay(true) : null} onAddPhotos={() => setPhotosOpen(true)} onEditBillTo={onEditBillTo} onMerge={openMerge} onDownloadPdf={onDownloadPdf} />}
+          {cur && <InvoiceDetail inv={cur} settings={settings} paymentsOk={paymentsOk} busy={busy} onEdit={() => openEdit(cur)} onMarkPaid={onMarkPaid} onSendSms={onSendSms} onSendEmail={onSendEmail} onSendBoth={onSendBoth} onSchedule={openSchedule} pendingSends={pendingSends} onCancelSend={onCancelSend} onDelete={onDelete} onArchive={onArchive} onTakePayment={payCfg ? () => setTakePay(true) : null} onAddPhotos={() => setPhotosOpen(true)} onEditBillTo={onEditBillTo} onMerge={openMerge} onDownloadPdf={onDownloadPdf} />}
         </div>
       </div>
 
@@ -994,7 +1014,7 @@ function useStopNoteMap(stopIds) {
   return byStop
 }
 
-function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, onSendSms, onSendEmail, onSendBoth, onSchedule, pendingSends, onCancelSend, onDelete, onTakePayment, onAddPhotos, onEditBillTo, onMerge, onDownloadPdf }) {
+function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, onSendSms, onSendEmail, onSendBoth, onSchedule, pendingSends, onCancelSend, onDelete, onArchive, onTakePayment, onAddPhotos, onEditBillTo, onMerge, onDownloadPdf }) {
   const meta = STATUS_META[inv.status] || STATUS_META.draft
   const company = settings || {}
   const contactBits = [company.company_phone, company.company_email, company.company_address].filter(Boolean)
@@ -1137,6 +1157,13 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
           </div>
         )}
 
+        {/* archived: voided but kept as history */}
+        {inv.archivedAt && (
+          <div className="print-hide" style={{ marginTop: 10, background: '#fbf6e7', border: '1px solid #e8d79a', borderRadius: 9, padding: '8px 12px', fontSize: 12, color: '#6d5711' }}>
+            <b>🗄 Archived</b>{inv.archivedBy ? ` by ${inv.archivedBy}` : ''} on {fmtDate(String(inv.archivedAt).slice(0, 10))} — voided and kept for history.
+          </div>
+        )}
+
         {/* last card attempt declined — the "why" recorded by payments/webhook */}
         {inv.status !== 'paid' && inv.status !== 'void' && inv.declineNote && (
           <div className="print-hide" style={{ marginTop: 10, background: '#fdecea', border: '1px solid #f3b7b0', borderRadius: 9, padding: '8px 12px', fontSize: 12, color: '#9a2c1e' }}>
@@ -1247,6 +1274,9 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
         )}
         {inv.status !== 'paid' && <button onClick={onMarkPaid} disabled={busy} style={{ background: '#1f7a4d', color: '#fff', border: 'none', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>Mark paid</button>}
         <button onClick={onAddPhotos} disabled={busy} title="Attach photos or files (PDFs, receipts, contracts…) to this invoice — with or without a service visit. Attachments go out with the email / pay page." style={{ background: '#fff', border: '1px solid #dde2dd', color: '#1a2420', borderRadius: 9, padding: '10px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>📎 Photos & files</button>
+        {!inv.archivedAt && (
+          <button onClick={onArchive} disabled={busy} title="Void this invoice AND keep it as history — for mistakes that were sent. It leaves the daily boards but stays findable under 🗄 Archived." style={{ background: '#fff', border: '1px solid #e3d6a8', color: '#8a6d1e', borderRadius: 9, padding: '10px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🗄 Archive</button>
+        )}
         <div style={{ flex: 1 }} />
         <button onClick={onDelete} disabled={busy} style={{ background: '#fff', border: '1px solid #f0c9c2', color: '#c0492f', borderRadius: 9, padding: '10px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>Delete</button>
       </div>
