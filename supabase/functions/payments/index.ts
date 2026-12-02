@@ -411,9 +411,19 @@ function docShell(s: Record<string, unknown>, kind: "INVOICE" | "RECEIPT", docNu
           ${logo ? `<img src="${escHtml(logo)}" alt="${wordmark}" style="width:148px;max-width:148px;height:auto;display:block" />` : `<div style="font-size:22px;font-weight:800;color:${BRAND.green}">${escHtml(wordmark)}</div>`}
           <div style="font-size:14px;font-weight:800;color:${BRAND.navy};letter-spacing:.09em;margin-top:8px">${escHtml(wordmark)}</div>
         </td>
-        <td style="background:${BRAND.green};color:#ffffff;text-align:right;padding:24px 22px;vertical-align:middle;width:230px">
-          <div style="font-size:27px;font-weight:800;letter-spacing:.05em;line-height:1">${kind}</div>
+        <td style="background:${BRAND.green};color:#ffffff;text-align:right;padding:0 22px;vertical-align:middle;width:230px">
+          <!-- Geometric corner per the mock-up: dark shard top-right, light-
+               green diagonal stripe along the bottom edge. Border-triangle
+               technique (no positioning) so it degrades gracefully in clients
+               that can't do absolutely-positioned shapes. -->
+          <div style="font-size:0;line-height:0;text-align:right;margin:0 -22px 0 0">
+            <div style="display:inline-block;width:0;height:0;border-top:22px solid ${BRAND.ink};border-left:84px solid transparent"></div>
+          </div>
+          <div style="font-size:27px;font-weight:800;letter-spacing:.05em;line-height:1;padding-top:8px">${kind}</div>
           <div style="font-size:13px;font-weight:700;margin-top:7px">${escHtml(docNumber)}</div>
+          <div style="font-size:0;line-height:0;text-align:right;margin:16px -22px 0 -22px">
+            <div style="display:inline-block;width:0;height:0;border-bottom:24px solid ${BRAND.lightGreen};border-left:226px solid transparent"></div>
+          </div>
         </td>
       </tr>
     </table>
