@@ -160,6 +160,8 @@ function mapInvoice(row) {
     declineNote: row.decline_note || '',
     declinedAt: row.declined_at || null,
     createdAt: row.created_at,
+    archivedAt: row.archived_at || null, // archive = void + keep (mig 0078)
+    archivedBy: row.archived_by || null,
     items,
   }
 }
@@ -448,6 +450,18 @@ export async function markPaid(id, number, opts = {}) {
   await setInvoiceStatus(id, 'paid', extra)
   const how = [paymentMethodLabel(method), method === 'check' && extra.check_number ? `#${extra.check_number}` : ''].filter(Boolean).join(' ')
   logActivity({ type: 'invoice_paid', summary: `Marked invoice ${number || ''} paid${how ? ` — ${how}` : ''}`.replace('  ', ' ').trim(), entityType: 'invoice', entityId: id })
+}
+
+// Archive: void + keep. Pulls a mistakenly sent invoice out of circulation
+// (void excludes it from billing, sends, reminders) while preserving the full
+// document as history — who sent it, what it said, when it was archived.
+export async function archiveInvoice(id, byName) {
+  const { error } = await supabase
+    .from('invoices')
+    .update({ status: 'void', archived_at: new Date().toISOString(), archived_by: byName || null })
+    .eq('id', id)
+  if (error) throw error
+  logActivity({ type: 'invoice_archived', summary: `Archived invoice ${id.slice(0, 8)} (voided, kept for history)`, entityType: 'invoice', entityId: id })
 }
 
 export async function deleteInvoice(id, number) {
