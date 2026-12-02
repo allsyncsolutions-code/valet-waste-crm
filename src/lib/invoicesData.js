@@ -173,6 +173,10 @@ function mapInvoice(row) {
     createdAt: row.created_at,
     archivedAt: row.archived_at || null, // archive = void + keep (mig 0078)
     archivedBy: row.archived_by || null,
+    needsReview: !!row.needs_review, // incorrect — held from billing run + portal until cleared (mig 0080)
+    reviewNote: row.review_note || '',
+    reviewMarkedBy: row.review_marked_by || '',
+    reviewMarkedAt: row.review_marked_at || null,
     items,
   }
 }
@@ -511,8 +515,30 @@ export async function clearInvoiceMistakes(invoice, byName) {
   })
 }
 
-export async function flagLineMistake(invoice, lineItemId, flagged, note, byName) {
-  const { error } = await supabase
+// Flag (or clear) an invoice as incorrect / needing review. Flagged invoices
+// are held out of the billing run and the customer portal until cleared.
+export async function setInvoiceReview(invoice, flagged, note, byName) {
+  const patch = flagged
+    ? {
+        needs_review: true,
+        review_note: (note || '').trim() || null,
+        review_marked_by: byName || null,
+        review_marked_at: new Date().toISOString(),
+      }
+    : { needs_review: false, review_note: null, review_marked_by: null, review_marked_at: null }
+  const { error } = await supabase.from('invoices').update(patch).eq('id', invoice.id)
+  if (error) throw error
+  logActivity({
+    type: 'invoice_updated',
+    summary: flagged
+      ? `Marked invoice ${invoice.number} as incorrect — needs review${byName ? ` — ${byName}` : ''}`
+      : `Cleared the review flag on invoice ${invoice.number}${byName ? ` — ${byName}` : ''}`,
+    entityType: 'invoice',
+    entityId: invoice.id,
+  })
+}
+
+export async function flagLineMistake(invoice, lineItemId, flagged, note, byName) {  const { error } = await supabase
     .from('invoice_line_items')
     .update({ mistake: !!flagged, mistake_note: flagged ? (note || '').trim() || null : null })
     .eq('id', lineItemId)

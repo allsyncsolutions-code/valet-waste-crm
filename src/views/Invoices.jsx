@@ -35,6 +35,7 @@ import {
   loadOpenCredit,
   applyCreditToInvoice,
   clearInvoiceMistakes,
+  setInvoiceReview,
 } from '../lib/invoicesData.js'
 import { loadStopPhotos } from '../lib/photosData.js'
 import { currentActorName } from '../lib/activityData.js'
@@ -53,7 +54,7 @@ const STATUS_META = {
   paid: { label: 'Paid', color: '#1f7a4d', bg: '#e7f1eb' },
   void: { label: 'Void', color: '#9a2c1e', bg: '#fdecea' },
 }
-const FILTERS = [['all', 'All'], ['draft', 'Draft'], ['sent', 'Sent'], ['paid', 'Paid'], ['tipped', '🎁 Tipped'], ['dec1', '⚠ Dec 1 corrections'], ['archived', '🗄 Archived']]
+const FILTERS = [['all', 'All'], ['draft', 'Draft'], ['sent', 'Sent'], ['paid', 'Paid'], ['tipped', '🎁 Tipped'], ['dec1', '⚠ Dec 1 corrections'], ['review', '🚩 Review'], ['archived', '🗄 Archived']]
 // Today as a LOCAL date — toISOString() would return the UTC date (a day
 // ahead after 8 PM Eastern).
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
@@ -208,6 +209,12 @@ export default function Invoices({ app }) {
     // filtered — the set must come up whole regardless of the KPI preset.
     if (filter === 'dec1') {
       const rows = invoices.filter((i) => (lineFilter === 'all' || i.businessLine === lineFilter) && isDec1Correction(i))
+      const q = search.trim().toLowerCase()
+      return q ? rows.filter((i) => `${i.customerName || ''} ${i.number || ''}`.toLowerCase().includes(q)) : rows
+    }
+    // Review queue — flagged incorrect, any status.
+    if (filter === 'review') {
+      const rows = invoices.filter((i) => (lineFilter === 'all' || i.businessLine === lineFilter) && i.needsReview)
       const q = search.trim().toLowerCase()
       return q ? rows.filter((i) => `${i.customerName || ''} ${i.number || ''}`.toLowerCase().includes(q)) : rows
     }
@@ -419,6 +426,18 @@ export default function Invoices({ app }) {
     if (!m) return null
     return invoices.find((i) => i.number === m[1]) || { number: m[1], missing: true }
   }, [cur, invoices])
+  // Review flag: any invoice can be marked incorrect/needs-review — held out
+  // of the billing run and customer portal until cleared.
+  const onToggleReview = () => action(async () => {
+    const who = await currentActorName().catch(() => null)
+    if (cur.needsReview) {
+      if (!window.confirm(`Clear the review flag on ${cur.number}? It goes back into the billing run and the portal.`)) return
+      await setInvoiceReview(cur, false, '', who)
+    } else {
+      const note = window.prompt('Why does this invoice need review? (optional — shown on the invoice)', '') ?? ''
+      await setInvoiceReview(cur, true, note, who)
+    }
+  })
   // Apply the customer's open credit balance to a DRAFT invoice.
   const [openCredit, setOpenCredit] = useState(0)
   useEffect(() => {
@@ -632,7 +651,7 @@ export default function Invoices({ app }) {
         <span style={{ width: 6 }} />
         {FILTERS.map(([id, label]) => {
           const on = filter === id
-          const n = id === 'all' ? lineFiltered.length : id === 'tipped' ? lineFiltered.filter((i) => i.status === 'paid' && i.tipAmount > 0).length : id === 'dec1' ? invoices.filter(isDec1Correction).length : id === 'archived' ? lineFiltered.filter((i) => i.archivedAt).length : lineFiltered.filter((i) => i.status === id).length
+          const n = id === 'all' ? lineFiltered.length : id === 'tipped' ? lineFiltered.filter((i) => i.status === 'paid' && i.tipAmount > 0).length : id === 'dec1' ? invoices.filter(isDec1Correction).length : id === 'review' ? invoices.filter((i) => i.needsReview).length : id === 'archived' ? lineFiltered.filter((i) => i.archivedAt).length : lineFiltered.filter((i) => i.status === id).length
           return (
             <button key={id} onClick={() => setFilter(id)} style={{ background: on ? '#1f7a4d' : '#f3f5f2', color: on ? '#fff' : '#5d6b63', border: 'none', borderRadius: 8, padding: '6px 11px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>{label} {n ? `· ${n}` : ''}</button>
           )
@@ -752,6 +771,9 @@ export default function Invoices({ app }) {
                   {inv.creditStatus === 'credited' && (
                     <span title="A credit was issued from this invoice — visible on the customer's portal" style={{ fontFamily: MONO, fontSize: 9.5, color: '#1f7a4d', background: '#e7f1eb', padding: '1px 6px', borderRadius: 5, marginLeft: 4 }}>🧾 Credited</span>
                   )}
+                  {inv.needsReview && (
+                    <span title={`Flagged incorrect — needs review${inv.reviewNote ? `: ${inv.reviewNote}` : ''}`} style={{ fontFamily: MONO, fontSize: 9.5, color: '#9a2c1e', background: '#fdecea', padding: '1px 6px', borderRadius: 5, marginLeft: 4 }}>🚩 Review</span>
+                  )}
                 </div>
               </div>
             )
@@ -765,7 +787,7 @@ export default function Invoices({ app }) {
               Select an invoice, or create a new one.
             </div>
           )}
-          {cur && <InvoiceDetail inv={cur} settings={settings} paymentsOk={paymentsOk} busy={busy} onEdit={() => openEdit(cur)} onMarkPaid={onMarkPaid} onSendSms={onSendSms} onSendEmail={onSendEmail} onSendBoth={onSendBoth} onSchedule={openSchedule} pendingSends={pendingSends} onCancelSend={onCancelSend} onDelete={onDelete} onArchive={onArchive} onTakePayment={payCfg ? () => setTakePay(true) : null} onAddPhotos={() => setPhotosOpen(true)} onEditBillTo={onEditBillTo} onMerge={openMerge} onDownloadPdf={onDownloadPdf} onFlagMistake={onFlagMistake} onMarkCredit={onMarkCredit} onUndoCredit={onUndoCredit} onApplyCredit={openCredit > 0 ? onApplyCredit : null} openCredit={openCredit} refInv={refInv} onOpenRef={refInv && refInv.id ? () => setSelId(refInv.id) : null} />}
+          {cur && <InvoiceDetail inv={cur} settings={settings} paymentsOk={paymentsOk} busy={busy} onEdit={() => openEdit(cur)} onMarkPaid={onMarkPaid} onSendSms={onSendSms} onSendEmail={onSendEmail} onSendBoth={onSendBoth} onSchedule={openSchedule} pendingSends={pendingSends} onCancelSend={onCancelSend} onDelete={onDelete} onArchive={onArchive} onTakePayment={payCfg ? () => setTakePay(true) : null} onAddPhotos={() => setPhotosOpen(true)} onEditBillTo={onEditBillTo} onMerge={openMerge} onDownloadPdf={onDownloadPdf} onFlagMistake={onFlagMistake} onMarkCredit={onMarkCredit} onUndoCredit={onUndoCredit} onToggleReview={onToggleReview} onApplyCredit={openCredit > 0 ? onApplyCredit : null} openCredit={openCredit} refInv={refInv} onOpenRef={refInv && refInv.id ? () => setSelId(refInv.id) : null} />}
         </div>
       </div>
 
@@ -1086,7 +1108,7 @@ function useStopNoteMap(stopIds) {
   return byStop
 }
 
-function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, onSendSms, onSendEmail, onSendBoth, onSchedule, pendingSends, onCancelSend, onDelete, onArchive, onTakePayment, onAddPhotos, onEditBillTo, onMerge, onDownloadPdf, onFlagMistake, onMarkCredit, onUndoCredit, onApplyCredit, openCredit, refInv, onOpenRef }) {
+function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, onSendSms, onSendEmail, onSendBoth, onSchedule, pendingSends, onCancelSend, onDelete, onArchive, onTakePayment, onAddPhotos, onEditBillTo, onMerge, onDownloadPdf, onFlagMistake, onMarkCredit, onUndoCredit, onToggleReview, onApplyCredit, openCredit, refInv, onOpenRef }) {
   const meta = STATUS_META[inv.status] || STATUS_META.draft
   const company = settings || {}
   const contactBits = [company.company_phone, company.company_email, company.company_address].filter(Boolean)
@@ -1299,6 +1321,16 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
           </div>
         )}
 
+        {/* flagged incorrect — held from the billing run + customer portal */}
+        {inv.needsReview && (
+          <div className="print-hide" style={{ marginTop: 10, background: '#fdecea', border: '1px solid #f3b7b0', borderRadius: 9, padding: '8px 12px', fontSize: 12, color: '#9a2c1e' }}>
+            <b>🚩 Flagged incorrect — needs review</b>
+            {inv.reviewMarkedBy ? ` by ${inv.reviewMarkedBy}` : ''}{inv.reviewMarkedAt ? ` on ${fmtDate(String(inv.reviewMarkedAt).slice(0, 10))}` : ''}
+            . Held from the billing run and the customer portal until cleared.
+            {inv.reviewNote ? <div style={{ marginTop: 2 }}>{inv.reviewNote}</div> : null}
+          </div>
+        )}
+
         {/* credit status: a flagged mistake on a paid invoice → admin issues a
             credit that shows on the customer's portal and applies to their
             next invoice */}
@@ -1432,6 +1464,9 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
           <button onClick={onApplyCredit} disabled={busy} title="Apply the customer's open credit balance as a line item on this draft" style={{ background: '#fff', border: '1px solid #cfe0d5', color: '#1f7a4d', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🧾 Apply credit ({money(openCredit)})</button>
         )}
         <button onClick={onAddPhotos} disabled={busy} title="Attach photos or files (PDFs, receipts, contracts…) to this invoice — with or without a service visit. Attachments go out with the email / pay page." style={{ background: '#fff', border: '1px solid #dde2dd', color: '#1a2420', borderRadius: 9, padding: '10px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>📎 Photos & files</button>
+        {inv.needsReview
+          ? <button onClick={onToggleReview} disabled={busy} title="The invoice checks out — clear the flag and put it back into the billing run and portal" style={{ background: '#fff', border: '1px solid #cfe7da', color: '#1f7a4d', borderRadius: 9, padding: '10px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>✓ Reviewed — clear flag</button>
+          : <button onClick={onToggleReview} disabled={busy} title="Mark this invoice as incorrect — it is held from the billing run and the customer portal until someone clears it" style={{ background: '#fff', border: '1px solid #f0c9c2', color: '#c0492f', borderRadius: 9, padding: '10px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🚩 Incorrect — needs review</button>}
         {!inv.archivedAt && (
           <button onClick={onArchive} disabled={busy} title="Void this invoice AND keep it as history — for mistakes that were sent. It leaves the daily boards but stays findable under 🗄 Archived." style={{ background: '#fff', border: '1px solid #e3d6a8', color: '#8a6d1e', borderRadius: 9, padding: '10px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🗄 Archive</button>
         )}

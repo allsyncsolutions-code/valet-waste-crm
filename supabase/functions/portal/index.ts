@@ -638,7 +638,7 @@ async function portalData(cust: any) {
     .sort((a: any, b: any) => String(b.date || "").localeCompare(String(a.date || "")))
 
   const invoices = await sbGet(
-    `invoices?customer_id=eq.${cust.id}&status=neq.draft&select=id,number,status,total,tip_amount,due_date,issue_date,payment_url,run_trans_id&order=issue_date.desc&limit=36`,
+    `invoices?customer_id=eq.${cust.id}&status=neq.draft&needs_review=eq.false&select=id,number,status,total,tip_amount,due_date,issue_date,payment_url,run_trans_id&order=issue_date.desc&limit=36`,
   )
   const balanceDue = invoices
     .filter((i: any) => i.status === "sent")
@@ -997,9 +997,10 @@ Deno.serve(async (req) => {
       const cust = (await sbGet(`customers?portal_slug=eq.${enc(String(slug))}&select=id,name,email,phone`))[0]
       if (!cust) return json({ error: "This payment link isn't valid." }, 404)
       const inv = (await sbGet(
-        `invoices?id=eq.${enc(invoiceId)}&customer_id=eq.${cust.id}&select=id,number,status,total,tip_amount,subtotal,discount,due_date,issue_date,notes,bill_to_name,bill_to_email,bill_to_phone,invoice_line_items(title,description,quantity,unit_price,amount,position,stop_id)`,
+        `invoices?id=eq.${enc(invoiceId)}&customer_id=eq.${cust.id}&select=id,number,status,total,tip_amount,subtotal,discount,due_date,issue_date,notes,bill_to_name,bill_to_email,bill_to_phone,needs_review,invoice_line_items(title,description,quantity,unit_price,amount,position,stop_id)`,
       ))[0]
       if (!inv) return json({ error: "This payment link isn't valid." }, 404)
+      if (inv.needs_review) return json({ error: "This invoice is being reviewed — no payment is due right now. We'll reach out shortly." }, 409)
       const settings = await getSettings()
       // Service photos keyed by stop, attached to the line item that bills
       // each stop (render-time — see payments fn). Photos never break the pay page.

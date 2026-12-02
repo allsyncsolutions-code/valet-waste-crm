@@ -1000,6 +1000,7 @@ Deno.serve(async (req) => {
           `invoices?id=eq.${enc(invId)}&select=id,number,customer_id,status,total,payment_url`,
         ))[0]
         if (!inv) { results.push({ invoice_id: invId, outcome: "skipped", detail: "Invoice no longer exists." }); continue }
+        if (inv.needs_review) { results.push({ invoice_id: invId, number: inv.number, outcome: "skipped", detail: "Flagged incorrect — needs review, not charged or sent." }); continue }
         if (inv.status === "paid" || inv.status === "void") {
           results.push({ invoice_id: invId, number: inv.number, outcome: "skipped", detail: `Already ${inv.status}.` })
           continue

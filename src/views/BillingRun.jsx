@@ -66,9 +66,11 @@ export default function BillingRun({ invoices, loading, app, onChanged, onOpenIn
   const [mergeTargetId, setMergeTargetId] = useState('')
   const [bulkBusy, setBulkBusy] = useState(false)
 
-  // Open invoices only — paid/void never appear here.
+  // Open invoices only — paid/void never appear here, nor invoices flagged
+  // incorrect (needs review): charging or sending those would compound a
+  // mistake. They clear back in when the flag is lifted.
   const open = useMemo(
-    () => (invoices || []).filter((i) => (i.status === 'draft' || i.status === 'sent') && Number(i.total) > 0),
+    () => (invoices || []).filter((i) => (i.status === 'draft' || i.status === 'sent') && Number(i.total) > 0 && !i.needsReview),
     [invoices],
   )
 
