@@ -382,6 +382,144 @@ function isAchEntryBlocked(res: Record<string, unknown>): boolean {
 
 // ---- invoice email (SendGrid) -------------------------------------------------
 // Plain-text fallback for the invoice email (same content as the HTML below).
+// ---- branded document template (owner ask 2026-12-02) -------------------------
+// Invoice + receipt emails share one shell modeled on the owner's receipt
+// mock-up: logo + wordmark left, green doc-type band (INVOICE / RECEIPT +
+// doc number) right, light-green accent stripe, dark footer bar with
+// phone / website / email. Colors sampled from the mock-up artwork.
+const BRAND = { green: "#009A51", lightGreen: "#7EC84D", ink: "#1D2120", navy: "#232B3A", muted: "#5d6b63", line: "#e3e9e4", zebra: "#f4f7f4" }
+const escHtml = (t: unknown) => String(t ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" } as Record<string, string>)[ch])
+const usd = (v: unknown) => "$" + Number(v || 0).toFixed(2)
+const mmddyyyy = (ts: unknown) => {
+  if (!ts) return ""
+  const d = new Date(String(ts).length === 10 ? String(ts) + "T12:00:00" : String(ts))
+  return isNaN(d.getTime()) ? String(ts).slice(0, 10) : `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}/${d.getFullYear()}`
+}
+
+function docShell(s: Record<string, unknown>, kind: "INVOICE" | "RECEIPT", docNumber: string, bodyHtml: string) {
+  const logo = String(s.logo_url || "")
+  const wordmark = String(s.company_name || "Valet Waste FL").toUpperCase()
+  const phone = escHtml(s.company_phone || "")
+  const site = escHtml(String(s.company_website || "").replace(/^https?:\/\//, ""))
+  const email = escHtml(s.company_email || "")
+  const footerBits = [phone && `📞 ${phone}`, site && `🌐 ${site}`, email && `✉️ ${email}`].filter(Boolean)
+  return `<!DOCTYPE html><html><body style="margin:0;padding:24px 10px;background:#eef1ee;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #dfe5df;border-radius:6px;overflow:hidden">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+      <tr>
+        <td style="padding:20px 8px 18px 24px;vertical-align:middle">
+          ${logo ? `<img src="${escHtml(logo)}" alt="${wordmark}" style="width:148px;max-width:148px;height:auto;display:block" />` : `<div style="font-size:22px;font-weight:800;color:${BRAND.green}">${escHtml(wordmark)}</div>`}
+          <div style="font-size:14px;font-weight:800;color:${BRAND.navy};letter-spacing:.09em;margin-top:8px">${escHtml(wordmark)}</div>
+        </td>
+        <td style="background:${BRAND.green};color:#ffffff;text-align:right;padding:0 22px;vertical-align:middle;width:230px">
+          <!-- Geometric corner per the mock-up: dark shard top-right, light-
+               green diagonal stripe along the bottom edge. Border-triangle
+               technique (no positioning) so it degrades gracefully in clients
+               that can't do absolutely-positioned shapes. -->
+          <div style="font-size:0;line-height:0;text-align:right;margin:0 -22px 0 0">
+            <div style="display:inline-block;width:0;height:0;border-top:22px solid ${BRAND.ink};border-left:84px solid transparent"></div>
+          </div>
+          <div style="font-size:27px;font-weight:800;letter-spacing:.05em;line-height:1;padding-top:8px">${kind}</div>
+          <div style="font-size:13px;font-weight:700;margin-top:7px">${escHtml(docNumber)}</div>
+          <div style="font-size:0;line-height:0;text-align:right;margin:16px -22px 0 -22px">
+            <div style="display:inline-block;width:0;height:0;border-bottom:24px solid ${BRAND.lightGreen};border-left:226px solid transparent"></div>
+          </div>
+        </td>
+      </tr>
+    </table>
+    <div style="height:6px;background:${BRAND.lightGreen};font-size:0;line-height:0">&#8202;</div>
+    ${bodyHtml}
+    <div style="background:${BRAND.ink};color:#ffffff;padding:14px 22px;font-size:13px;text-align:center">
+      ${footerBits.join("&nbsp;&nbsp;·&nbsp;&nbsp;")}
+    </div>
+  </div>
+</body></html>`
+}
+
+// Line-items table in the mock-up's style: green column band, zebra rows,
+// Description | Qty | Price | Amount. Per-line visit notes and proof-of-service
+// photos ride inside the Description cell (invoice only — pass empty maps for
+// receipts).
+function lineItemsTable(items: Array<Record<string, unknown>>, photosByStop: Map<string, string[]> = new Map(), notesByStop: Map<string, string> = new Map()) {
+  const thumbs = (it: Record<string, unknown>) => {
+    const urls = it.stop_id ? photosByStop.get(String(it.stop_id)) || [] : []
+    if (!urls.length) return ""
+    return `<div style="margin-top:8px">${urls.map((u) => `<a href="${u}" target="_blank"><img src="${u}" alt="Service photo" style="width:92px;height:92px;object-fit:cover;border-radius:8px;border:1px solid ${BRAND.line};margin:0 6px 6px 0;display:inline-block;vertical-align:top" /></a>`).join("")}<div style="clear:both"></div></div>`
+  }
+  const visitNote = (it: Record<string, unknown>) => {
+    const note = it.stop_id ? notesByStop.get(String(it.stop_id)) : ""
+    return note ? `<div style="margin-top:4px;font-size:12.5px;color:#7c8a82;font-style:italic">📝 ${escHtml(note)}</div>` : ""
+  }
+  const rows = items
+    .map((it, idx) => `<tr style="background:${idx % 2 ? BRAND.zebra : "#ffffff"}">
+      <td style="padding:10px 12px;border-bottom:1px solid ${BRAND.line};font-size:13.5px;color:#1a2420">${it.title ? `<div style="font-weight:700">${escHtml(it.title)}</div>` : ""}${escHtml(it.description || (it.title ? "" : "Service"))}${visitNote(it)}${thumbs(it)}</td>
+      <td style="padding:10px 12px;border-bottom:1px solid ${BRAND.line};font-size:13.5px;color:${BRAND.muted};text-align:center;white-space:nowrap">${escHtml(it.quantity)}</td>
+      <td style="padding:10px 12px;border-bottom:1px solid ${BRAND.line};font-size:13.5px;color:${BRAND.muted};text-align:right;white-space:nowrap">${usd(it.unit_price)}</td>
+      <td style="padding:10px 12px;border-bottom:1px solid ${BRAND.line};font-size:13.5px;color:#1a2420;text-align:right;white-space:nowrap">${usd(it.amount)}</td>
+    </tr>`)
+    .join("")
+  return `<table style="width:100%;border-collapse:collapse">
+    <tr style="background:${BRAND.green}">
+      <th style="padding:10px 12px;text-align:left;font-size:13px;color:#ffffff;font-weight:800">Description</th>
+      <th style="padding:10px 12px;text-align:center;font-size:13px;color:#ffffff;font-weight:800">Qty</th>
+      <th style="padding:10px 12px;text-align:right;font-size:13px;color:#ffffff;font-weight:800">Price</th>
+      <th style="padding:10px 12px;text-align:right;font-size:13px;color:#ffffff;font-weight:800">Amount</th>
+    </tr>
+    ${rows}
+  </table>`
+}
+
+// Assign (or reuse) the RCT-XXXXX receipt number. Best-effort: a receipt
+// number is nice-to-have on the email, never worth failing a charge over.
+async function assignReceiptNumber(invId: string, current?: string | null): Promise<string> {
+  if (current) return String(current)
+  try {
+    const r = await sbPost("rpc/next_receipt_number", {})
+    const num = await r.json()
+    const clean = String(num || "").replace(/"/g, "")
+    if (!/^RCT-\d+$/.test(clean)) return ""
+    await sbPatch(`invoices?id=eq.${enc(invId)}`, { receipt_number: clean })
+    return clean
+  } catch (_e) { return "" }
+}
+
+// Receipt body — mirrors the owner's mock-up: INVOICE TO block + payment
+// method left, Date + big AMOUNT PAID right, line table, totals with the
+// green total box, thank-you line.
+function receiptEmailHtml(c: Record<string, unknown>, s: Record<string, unknown>, inv: Record<string, unknown>, items: Array<Record<string, unknown>>, opts: { receiptNumber: string, charged: number, fee: number, methodLabel: string, transId: string }) {
+  const meta = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 18px">
+    <tr>
+      <td style="vertical-align:top;padding-right:14px">
+        <div style="font-size:11px;color:${BRAND.muted};font-weight:800;letter-spacing:.07em">INVOICE&nbsp;TO :</div>
+        <div style="font-size:16px;font-weight:800;color:${BRAND.navy};margin-top:6px">${escHtml(inv.bill_to_name || c.name || "Customer")}</div>
+        ${c.email ? `<div style="font-size:12.5px;color:${BRAND.muted};margin-top:3px">${escHtml(c.email)}</div>` : ""}
+        ${c.phone ? `<div style="font-size:12.5px;color:${BRAND.muted};margin-top:3px">${escHtml(c.phone)}</div>` : ""}
+        <div style="font-size:13px;color:#1a2420;margin-top:16px">Payment Method</div>
+        <div style="font-size:13px;font-weight:700;color:${BRAND.navy};font-style:italic;margin-top:2px">${escHtml(opts.methodLabel)}</div>
+      </td>
+      <td style="vertical-align:top;text-align:right;white-space:nowrap">
+        <div style="font-size:13px;color:#1a2420">Date&nbsp;:&nbsp;<b>${mmddyyyy(inv.run_paid_at || inv.paid_at || new Date().toISOString())}</b></div>
+        <div style="font-size:13px;font-weight:800;letter-spacing:.05em;margin-top:16px">AMOUNT&nbsp;PAID</div>
+        <div style="font-size:26px;font-weight:800;color:#1a2420;margin-top:4px">USD:&nbsp;${usd(opts.charged)}</div>
+      </td>
+    </tr>
+  </table>`
+  const totals = `<table style="width:100%;border-collapse:collapse;margin-top:6px">
+    <tr><td style="padding:6px 12px;font-size:13.5px;color:${BRAND.muted};text-align:right">Sub-total :</td><td style="padding:6px 12px;font-size:13.5px;color:#1a2420;text-align:right;white-space:nowrap;width:130px">${usd(inv.subtotal)}</td></tr>
+    ${opts.fee > 0 ? `<tr><td style="padding:6px 12px;font-size:13.5px;color:${BRAND.muted};text-align:right">Credit card fee</td><td style="padding:6px 12px;font-size:13.5px;color:#1a2420;text-align:right;white-space:nowrap">${usd(opts.fee)}</td></tr>` : ""}
+    <tr><td></td><td style="padding:10px 12px;text-align:right"><span style="display:inline-block;background:${BRAND.green};color:#ffffff;font-size:16px;font-weight:800;padding:10px 22px;border-radius:3px">${usd(opts.charged)}</span></td></tr>
+  </table>`
+  return docShell(s, "RECEIPT", opts.receiptNumber || String(inv.receipt_number || ""), `
+  <div style="padding:22px 24px 26px">
+    <div style="font-size:12.5px;color:#1a2420;margin-bottom:10px">Invoice <b>${escHtml(inv.number)}</b></div>
+    ${meta}
+    ${lineItemsTable(items)}
+    ${totals}
+    ${opts.transId ? `<div style="margin-top:12px;font-size:11.5px;color:#7c8a82">Transaction ${escHtml(opts.transId)}</div>` : ""}
+    <p style="margin:18px 0 0;font-size:13px;color:${BRAND.muted}">Thank you for your business! Your full service history is available anytime in your client portal.</p>
+  </div>`)
+}
+
 function invoiceEmailText(c: Record<string, unknown>, s: Record<string, unknown>, inv: Record<string, unknown>, items: Array<Record<string, unknown>>, url: string) {
   const company = s.company_name || "Valet Waste FL"
   const money = (v: unknown) => "$" + Number(v || 0).toFixed(2)
@@ -441,92 +579,63 @@ async function invoiceStopNotes(invoiceId: string) {
 }
 
 function invoiceEmailHtml(c: Record<string, unknown>, s: Record<string, unknown>, inv: Record<string, unknown>, items: Array<Record<string, unknown>>, url: string, photosByStop: Map<string, string[]> = new Map(), attachedPhotos: Array<{ url: string, taken_on?: string | null, note?: string | null, isImage?: boolean, name?: string }> = [], notesByStop: Map<string, string> = new Map()) {
-  const company = s.company_name || "Valet Waste FL"
-  const money = (v: unknown) => "$" + Number(v || 0).toFixed(2)
-  const esc = (t: unknown) => String(t ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" } as Record<string, string>)[ch])
   // Bill-to override (e.g. a property manager's end client, for insurance):
-  // rendered ONLY when set — invoices without an override stay pixel-identical.
-  // The greeting still uses the real customer (the email recipient).
+  // rendered ONLY when set. The greeting still uses the real customer (the
+  // email recipient).
   const billTo = [inv.bill_to_name, inv.bill_to_email, inv.bill_to_phone].some((v) => String(v || "").trim())
-    ? `<div style="margin:0 0 16px;padding:12px 14px;background:#f7faf8;border:1px solid #e6ece8;border-radius:10px">
-        <div style="font-size:11px;color:#7c8a82;text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px">Billed to</div>
-        ${inv.bill_to_name ? `<div style="font-size:14px;font-weight:700;color:#1a2420">${esc(inv.bill_to_name)}</div>` : ""}
-        ${inv.bill_to_email ? `<div style="font-size:12.5px;color:#5d6b63;margin-top:2px">${esc(inv.bill_to_email)}</div>` : ""}
-        ${inv.bill_to_phone ? `<div style="font-size:12.5px;color:#5d6b63;margin-top:2px">${esc(inv.bill_to_phone)}</div>` : ""}
+    ? `<div>
+        ${inv.bill_to_name ? `<div style="font-size:15px;font-weight:800;color:${BRAND.navy}">${escHtml(inv.bill_to_name)}</div>` : ""}
+        ${inv.bill_to_email ? `<div style="font-size:12.5px;color:${BRAND.muted};margin-top:3px">${escHtml(inv.bill_to_email)}</div>` : ""}
+        ${inv.bill_to_phone ? `<div style="font-size:12.5px;color:${BRAND.muted};margin-top:3px">${escHtml(inv.bill_to_phone)}</div>` : ""}
       </div>`
     : ""
-  // Proof-of-service photos ride INSIDE each line item — the customer sees
-  // exactly which pictures belong to which charge.
-  const thumbs = (it: Record<string, unknown>) => {
-    const urls = it.stop_id ? photosByStop.get(String(it.stop_id)) || [] : []
-    if (!urls.length) return ""
-    return `<div style="margin-top:8px">${urls.map((u) => `<a href="${u}" target="_blank"><img src="${u}" alt="Service photo" style="width:92px;height:92px;object-fit:cover;border-radius:8px;border:1px solid #e6ece8;margin:0 6px 6px 0;display:inline-block;vertical-align:top" /></a>`).join("")}<div style="clear:both"></div></div>`
-  }
-  // The tech's visit note for the stop this line bills — small italic caption,
-  // same slot the photos occupy.
-  const visitNote = (it: Record<string, unknown>) => {
-    const note = it.stop_id ? notesByStop.get(String(it.stop_id)) : ""
-    return note ? `<div style="margin-top:4px;font-size:12.5px;color:#7c8a82;font-style:italic">📝 ${esc(note)}</div>` : ""
-  }
-  const rows = items
-    .map((it) => `<tr>
-      <td style="padding:7px 10px;border-bottom:1px solid #e6ece8;font-size:14px;color:#1a2420">${it.title ? `<div style="font-weight:700">${esc(it.title)}</div>` : ""}${esc(it.description || (it.title ? "" : "Service"))}${visitNote(it)}${thumbs(it)}</td>
-      <td style="padding:7px 10px;border-bottom:1px solid #e6ece8;font-size:14px;color:#5d6b63;text-align:center;white-space:nowrap">${it.quantity}</td>
-      <td style="padding:7px 10px;border-bottom:1px solid #e6ece8;font-size:14px;color:#5d6b63;text-align:right;white-space:nowrap">${money(it.unit_price)}</td>
-      <td style="padding:7px 10px;border-bottom:1px solid #e6ece8;font-size:14px;color:#1a2420;text-align:right;white-space:nowrap">${money(it.amount)}</td>
-    </tr>`)
-    .join("")
-  return `<!DOCTYPE html><html><body style="margin:0;padding:24px 12px;background:#f2f5f3;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif">
-  <div style="max-width:560px;margin:0 auto;background:#fff;border-radius:14px;overflow:hidden;border:1px solid #e0e7e2">
-    <div style="background:#1f7a4d;color:#fff;padding:22px 26px">
-      <div style="font-size:18px;font-weight:700">${esc(company)}</div>
-      <div style="font-size:13px;opacity:.85;margin-top:2px">Invoice ${esc(inv.number)}${inv.due_date ? ` · Due ${esc(String(inv.due_date).slice(0, 10))}` : ""}</div>
-    </div>
-    <div style="padding:26px">
-      ${billTo}
-      <p style="margin:0 0 18px;font-size:15px;color:#1a2420">Hi ${esc(c.name || "there")}, your invoice is ready. Total due: <b>${money(inv.total)}</b></p>
-      <table style="width:100%;border-collapse:collapse">
-        <tr style="background:#f7faf8">
-          <th style="padding:8px 10px;text-align:left;font-size:12px;color:#7c8a82;text-transform:uppercase;letter-spacing:.04em">Item</th>
-          <th style="padding:8px 10px;text-align:center;font-size:12px;color:#7c8a82;text-transform:uppercase;letter-spacing:.04em">Qty</th>
-          <th style="padding:8px 10px;text-align:right;font-size:12px;color:#7c8a82;text-transform:uppercase;letter-spacing:.04em">Rate</th>
-          <th style="padding:8px 10px;text-align:right;font-size:12px;color:#7c8a82;text-transform:uppercase;letter-spacing:.04em">Amount</th>
-        </tr>
-        ${rows}
-        <tr><td colspan="3" style="padding:9px 10px;font-size:13px;color:#5d6b63;text-align:right">Subtotal</td><td style="padding:9px 10px;font-size:13px;color:#5d6b63;text-align:right">${money(inv.subtotal)}</td></tr>
-        ${Number(inv.discount) ? `<tr><td colspan="3" style="padding:4px 10px;font-size:13px;color:#5d6b63;text-align:right">Discount</td><td style="padding:4px 10px;font-size:13px;color:#5d6b63;text-align:right">-${money(inv.discount)}</td></tr>` : ""}
-        <tr><td colspan="3" style="padding:6px 10px;font-size:15px;font-weight:700;color:#1a2420;text-align:right">Total</td><td style="padding:6px 10px;font-size:15px;font-weight:700;color:#1f7a4d;text-align:right">${money(inv.total)}</td></tr>
-      </table>
-      <div style="text-align:center;margin:26px 0 8px">
-        <a href="${url}" style="display:inline-block;background:#1f7a4d;color:#fff;text-decoration:none;font-size:15px;font-weight:600;padding:13px 34px;border-radius:9px">Pay Now</a>
-        <div style="font-size:12px;color:#7c8a82;margin-top:10px;word-break:break-all">Or paste this link: ${url}</div>
+  const attached = attachedPhotos.length ? (() => {
+    const imgs = attachedPhotos.filter((p) => p.isImage !== false)
+    const files = attachedPhotos.filter((p) => p.isImage === false)
+    return `${imgs.length ? `<div style="margin:22px 0 0;border-top:1px solid ${BRAND.line};padding-top:18px">
+      <div style="font-size:12px;color:#7c8a82;text-transform:uppercase;letter-spacing:.04em;margin-bottom:12px">Service photos</div>
+      <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px">
+        ${imgs.map((p) => `<div>
+          <a href="${p.url}" target="_blank"><img src="${p.url}" alt="Service photo" style="width:100%;border-radius:8px;border:1px solid ${BRAND.line};display:block" /></a>
+          ${(p.taken_on || p.note) ? `<div style="font-size:11px;color:#9aa69e;margin-top:4px">${escHtml([p.taken_on, p.note].filter(Boolean).join(" — "))}</div>` : ""}
+        </div>`).join("")}
       </div>
-      ${attachedPhotos.length ? (() => {
-        const imgs = attachedPhotos.filter((p) => p.isImage !== false)
-        const files = attachedPhotos.filter((p) => p.isImage === false)
-        return `${imgs.length ? `<div style="margin:22px 0 0;border-top:1px solid #e6ece8;padding-top:18px">
-        <div style="font-size:12px;color:#7c8a82;text-transform:uppercase;letter-spacing:.04em;margin-bottom:12px">Service photos</div>
-        <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px">
-          ${imgs.map((p) => `<div>
-            <a href="${p.url}" target="_blank"><img src="${p.url}" alt="Service photo" style="width:100%;border-radius:8px;border:1px solid #e6ece8;display:block" /></a>
-            ${(p.taken_on || p.note) ? `<div style="font-size:11px;color:#9aa69e;margin-top:4px">${esc([p.taken_on, p.note].filter(Boolean).join(" — "))}</div>` : ""}
-          </div>`).join("")}
-        </div>
-      </div>` : ""}${files.length ? `<div style="margin:22px 0 0;border-top:1px solid #e6ece8;padding-top:18px">
-        <div style="font-size:12px;color:#7c8a82;text-transform:uppercase;letter-spacing:.04em;margin-bottom:12px">Attachments</div>
-        ${files.map((p) => `<div style="margin:0 0 8px"><a href="${p.url}" target="_blank" style="display:block;border:1px solid #e6ece8;border-radius:9px;padding:11px 14px;text-decoration:none;color:#1a2420;font-size:14px;font-weight:600">📎 ${esc(p.name || "Attachment")}</a>${p.note ? `<div style="font-size:11px;color:#9aa69e;margin-top:3px">${esc(p.note)}</div>` : ""}</div>`).join("")}
-      </div>` : ""}`
-      })() : ""}
-      ${inv.notes ? `<p style="margin:18px 0 0;font-size:13px;color:#5d6b63"><b>Notes:</b> ${esc(inv.notes)}</p>` : ""}
-      ${s.invoice_terms ? `<p style="margin:14px 0 0;font-size:12px;color:#7c8a82;border-top:1px solid #e6ece8;padding-top:14px">${esc(s.invoice_terms)}</p>` : ""}
+    </div>` : ""}${files.length ? `<div style="margin:22px 0 0;border-top:1px solid ${BRAND.line};padding-top:18px">
+      <div style="font-size:12px;color:#7c8a82;text-transform:uppercase;letter-spacing:.04em;margin-bottom:12px">Attachments</div>
+      ${files.map((p) => `<div style="margin:0 0 8px"><a href="${p.url}" target="_blank" style="display:block;border:1px solid ${BRAND.line};border-radius:9px;padding:11px 14px;text-decoration:none;color:#1a2420;font-size:14px;font-weight:600">📎 ${escHtml(p.name || "Attachment")}</a>${p.note ? `<div style="font-size:11px;color:#9aa69e;margin-top:3px">${escHtml(p.note)}</div>` : ""}</div>`).join("")}
+    </div>` : ""}`
+  })() : ""
+  const body = `<div style="padding:22px 24px 26px">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 18px">
+      <tr>
+        <td style="vertical-align:top;padding-right:14px">
+          <div style="font-size:11px;color:${BRAND.muted};font-weight:800;letter-spacing:.07em">INVOICE&nbsp;TO :</div>
+          <div style="margin-top:6px">${billTo || `<div style="font-size:15px;font-weight:800;color:${BRAND.navy}">${escHtml(c.name || "Customer")}</div>${c.email ? `<div style="font-size:12.5px;color:${BRAND.muted};margin-top:3px">${escHtml(c.email)}</div>` : ""}`}</div>
+        </td>
+        <td style="vertical-align:top;text-align:right;white-space:nowrap">
+          <div style="font-size:13px;color:#1a2420">Date&nbsp;:&nbsp;<b>${mmddyyyy(inv.issue_date || inv.due_date)}</b></div>
+          ${inv.due_date ? `<div style="font-size:12px;color:${BRAND.muted};margin-top:4px">Due&nbsp;:&nbsp;${mmddyyyy(inv.due_date)}</div>` : ""}
+          <div style="font-size:13px;font-weight:800;letter-spacing:.05em;margin-top:14px">AMOUNT&nbsp;DUE</div>
+          <div style="font-size:26px;font-weight:800;color:#1a2420;margin-top:4px">USD:&nbsp;${usd(inv.total)}</div>
+        </td>
+      </tr>
+    </table>
+    ${lineItemsTable(items, photosByStop, notesByStop)}
+    <table style="width:100%;border-collapse:collapse;margin-top:6px">
+      <tr><td style="padding:6px 12px;font-size:13.5px;color:${BRAND.muted};text-align:right">Sub-total :</td><td style="padding:6px 12px;font-size:13.5px;color:#1a2420;text-align:right;white-space:nowrap;width:130px">${usd(inv.subtotal)}</td></tr>
+      ${Number(inv.discount) ? `<tr><td style="padding:6px 12px;font-size:13.5px;color:${BRAND.muted};text-align:right">Discount</td><td style="padding:6px 12px;font-size:13.5px;color:#1a2420;text-align:right;white-space:nowrap">-${usd(inv.discount)}</td></tr>` : ""}
+      <tr><td></td><td style="padding:10px 12px;text-align:right"><span style="display:inline-block;background:${BRAND.green};color:#ffffff;font-size:16px;font-weight:800;padding:10px 22px;border-radius:3px">${usd(inv.total)}</span></td></tr>
+    </table>
+    <div style="text-align:center;margin:24px 0 6px">
+      <a href="${url}" style="display:inline-block;background:${BRAND.green};color:#ffffff;text-decoration:none;font-size:15px;font-weight:800;padding:13px 38px;border-radius:4px;letter-spacing:.03em">Pay Now</a>
+      <div style="font-size:12px;color:#7c8a82;margin-top:10px;word-break:break-all">Or paste this link: ${url}</div>
     </div>
-    <div style="padding:16px 26px;background:#f7faf8;border-top:1px solid #e6ece8;font-size:12px;color:#7c8a82">
-      ${[s.company_phone, s.company_email, s.company_address].filter(Boolean).map((v) => `<div>${esc(v)}</div>`).join("")}
-    </div>
-  </div>
-</body></html>`
+    ${attached}
+    ${inv.notes ? `<p style="margin:18px 0 0;font-size:13px;color:${BRAND.muted}"><b>Notes:</b> ${escHtml(inv.notes)}</p>` : ""}
+    ${s.invoice_terms ? `<p style="margin:14px 0 0;font-size:12px;color:#7c8a82;border-top:1px solid ${BRAND.line};padding-top:14px">${escHtml(s.invoice_terms)}</p>` : ""}
+  </div>`
+  return docShell(s, "INVOICE", String(inv.number || ""), body)
 }
-
 async function sendInvoiceEmail(to: string, subject: string, html: string, text: string, fromName: string, meta: Record<string, unknown> = {}) {
   const key = Deno.env.get("SENDGRID_API_KEY")
   if (!key) throw new Error("SENDGRID_API_KEY is not configured.")
@@ -642,53 +751,38 @@ async function emailInvoiceInternal(invoiceId: string, origin?: string): Promise
   return { ok: true, url, to: cust.email }
 }
 
-// Post-charge receipt for the billing run — the customer already has a card on
-// file, so instead of an invoice they get a "your card was charged" receipt
-// (Randy's ask: receipt, not invoice). Best-effort: a failed receipt never
-// fails the charge.
-async function sendReceiptEmail(cust: Record<string, unknown>, inv: Record<string, unknown>, total: number, fee: number, transId: string) {
+// Post-charge receipt — sent on EVERY payment path (billing-run card charges,
+// customer pay-link payments by card or bank, and queued ACH retries), so the
+// customer always gets a branded "your payment was received" email. Best-effort:
+// a failed receipt never fails the charge. Numbered RCT-XXXXX (migration 0083).
+async function sendReceiptEmail(
+  cust: Record<string, unknown>,
+  inv: Record<string, unknown>,
+  items: Array<Record<string, unknown>>,
+  opts: { charged: number, fee: number, methodLabel: string, transId: string },
+) {
   try {
     const key = Deno.env.get("SENDGRID_API_KEY")
     if (!key || !cust?.email) return
     const from = Deno.env.get("SENDGRID_FROM") || "valetwastefl@allsynccrm.com"
     const s: any = await getSettings()
     const company = s.company_name || "Valet Waste FL"
-    const money = (v: number) => "$" + Number(v || 0).toFixed(2)
-    const charged = Math.round((total + fee) * 100) / 100
-    const last4 = cust.run_card_last4 ? ` ••${cust.run_card_last4}` : ""
-    const brand = cust.run_card_brand ? String(cust.run_card_brand).toUpperCase() : "Card"
-    const subject = `${company} — Payment receipt for invoice ${inv.number}`
+    const receiptNumber = await assignReceiptNumber(String(inv.id), inv.receipt_number)
+    if (receiptNumber) inv.receipt_number = receiptNumber
+    const charged = Math.round(opts.charged * 100) / 100
+    const subject = `${company} — Payment receipt${receiptNumber ? ` ${receiptNumber}` : ""} for invoice ${inv.number}`
     const text = [
       `Hi ${cust.name || "there"},`,
       ``,
-      `This confirms your ${brand}${last4} was charged ${money(charged)} for invoice ${inv.number}.`,
-      fee > 0 ? `That includes a ${money(fee)} card processing surcharge.` : "",
+      `This confirms your payment of USD $${charged.toFixed(2)} for invoice ${inv.number} was received (${opts.methodLabel}).`,
+      opts.fee > 0 ? `That includes a $${opts.fee.toFixed(2)} card processing surcharge.` : "",
+      receiptNumber ? `Receipt ${receiptNumber}` : "",
       `Service period and line items are available anytime in your portal.`,
       ``,
       `Thank you!`,
       [s.company_name, s.company_phone, s.company_email].filter(Boolean).join(" · "),
     ].filter((l) => l !== "").join("\n")
-    const html = `<!DOCTYPE html><html><body style="margin:0;padding:24px 12px;background:#f2f5f3;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif">
-  <div style="max-width:520px;margin:0 auto;background:#fff;border-radius:14px;overflow:hidden;border:1px solid #e0e7e2">
-    <div style="background:#1f7a4d;color:#fff;padding:22px 26px">
-      <div style="font-size:18px;font-weight:700">${company}</div>
-      <div style="font-size:13px;opacity:.85;margin-top:2px">Payment receipt · Invoice ${inv.number}</div>
-    </div>
-    <div style="padding:26px">
-      <p style="margin:0 0 16px;font-size:15px;color:#1a2420">Hi ${cust.name || "there"}, this confirms your <b>${brand}${last4}</b> was charged <b>${money(charged)}</b> for invoice ${inv.number}.</p>
-      <table style="width:100%;border-collapse:collapse">
-        <tr><td style="padding:8px 10px;font-size:14px;color:#5d6b63;border-bottom:1px solid #e6ece8">Invoice total</td><td style="padding:8px 10px;font-size:14px;color:#1a2420;text-align:right;border-bottom:1px solid #e6ece8">${money(total)}</td></tr>
-        ${fee > 0 ? `<tr><td style="padding:8px 10px;font-size:14px;color:#5d6b63;border-bottom:1px solid #e6ece8">Card processing surcharge</td><td style="padding:8px 10px;font-size:14px;color:#1a2420;text-align:right;border-bottom:1px solid #e6ece8">${money(fee)}</td></tr>` : ""}
-        <tr><td style="padding:10px;font-size:15px;font-weight:700;color:#1a2420">Charged to your card</td><td style="padding:10px;font-size:15px;font-weight:700;color:#1f7a4d;text-align:right">${money(charged)}</td></tr>
-      </table>
-      ${transId ? `<p style="margin:16px 0 0;font-size:12px;color:#7c8a82">Transaction ${transId}</p>` : ""}
-      <p style="margin:16px 0 0;font-size:13px;color:#5d6b63">Line items and your full service history are available anytime in your client portal.</p>
-    </div>
-    <div style="padding:16px 26px;background:#f7faf8;border-top:1px solid #e6ece8;font-size:12px;color:#7c8a82">
-      ${[s.company_phone, s.company_email, s.company_address].filter(Boolean).map((v) => `<div>${v}</div>`).join("")}
-    </div>
-  </div>
-</body></html>`
+    const html = receiptEmailHtml(cust, s, inv, items, { receiptNumber, charged, fee: opts.fee, methodLabel: opts.methodLabel, transId: opts.transId })
     const r = await fetch("https://api.sendgrid.com/v3/mail/send", {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
@@ -1058,7 +1152,17 @@ Deno.serve(async (req) => {
                 decline_note: null,
                 declined_at: null,
               })
-              await sendReceiptEmail(cust, inv, Number(inv.total || 0), fee, String(res.trans_id || ""))
+              const items = await sbGet(`invoice_line_items?invoice_id=eq.${enc(String(inv.id))}&select=title,description,quantity,unit_price,amount,stop_id&order=position`).catch(() => [])
+              inv.subtotal = inv.subtotal ?? inv.total
+              inv.run_paid_at = new Date().toISOString()
+              const last4 = cust.run_card_last4 ? ` ••${cust.run_card_last4}` : ""
+              const brandLabel = cust.run_card_brand ? String(cust.run_card_brand).toUpperCase() : "Card"
+              await sendReceiptEmail(cust, inv, items || [], {
+                charged: Number(inv.total || 0) + fee,
+                fee,
+                methodLabel: `${brandLabel}${last4} — Card on file`,
+                transId: String(res.trans_id || ""),
+              })
               Object.assign(row, { outcome: "charged", charged: Number(inv.total || 0), fee })
             } else {
               // Declined — invoice stays 'sent' for retry/manual follow-up.
@@ -1314,6 +1418,23 @@ Deno.serve(async (req) => {
       }
       await sbPatch(`invoices?id=eq.${inv.id}`, patch)
 
+      // Branded receipt (owner ask 2026-12-02): EVERY payment path emails one —
+      // card-on-file batch, pay-link card, and ACH alike.
+      try {
+        const items = await sbGet(`invoice_line_items?invoice_id=eq.${enc(String(inv.id))}&select=title,description,quantity,unit_price,amount,stop_id&order=position`)
+        inv.subtotal = inv.subtotal ?? inv.total
+        inv.run_paid_at = new Date().toISOString()
+        const methodLabel = isAch
+          ? `Bank — ACH${body.account_type === "business" ? " (business)" : ""}`
+          : (body.use_saved ? "Card on file" : "Card — Online")
+        await sendReceiptEmail(cust, inv, items || [], {
+          charged: Math.round((cents / 100 + fee) * 100) / 100,
+          fee,
+          methodLabel,
+          transId: String(res.trans_id || ""),
+        })
+      } catch (_e) { /* receipt is best-effort — never block the payment */ }
+
       // Optional: store the card on file for autopay (cards only).
       let saved = false
       if (!isAch && body.save_card && (res.vault_id || res.vault_holder_id)) {
@@ -1433,6 +1554,20 @@ Deno.serve(async (req) => {
             last_attempt_at: new Date().toISOString(),
             charged_at: new Date().toISOString(),
           }).catch(() => {})
+          // Branded receipt for the ACH retry — same email the other payment
+          // paths get. Needs the customer row (email) + line items; both
+          // best-effort.
+          try {
+            const cust = (await sbGet(`customers?id=eq.${inv.customer_id}&select=name,email,phone`))[0] || {}
+            const items = await sbGet(`invoice_line_items?invoice_id=eq.${enc(String(inv.id))}&select=title,description,quantity,unit_price,amount,stop_id&order=position`)
+            inv.subtotal = inv.subtotal ?? inv.total
+            await sendReceiptEmail(cust, inv, items || [], {
+              charged: Math.round((Number(inv.total || 0) + Number(res.fee_amount || 0)) * 100) / 100,
+              fee: Number(res.fee_amount) || 0,
+              methodLabel: `Bank — ACH${row.account_type === "business" ? " (business)" : ""}`,
+              transId: String(res.trans_id || ""),
+            })
+          } catch (_e) { /* receipt is best-effort */ }
           charged++
           results.push({ invoice_id: inv.id, number: inv.number, outcome: "charged", trans_id: res.trans_id })
         } else {
