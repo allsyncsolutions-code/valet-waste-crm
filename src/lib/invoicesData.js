@@ -128,7 +128,15 @@ function mapInvoice(row) {
     // saved without its billing ZIP can't be charged (surcharge-enabled MID
     // declines with "Surcharge Not Supported") — flagged as needsZip.
     savedCard: row.customers?.run_vault_id
-      ? { brand: row.customers.run_card_brand || 'card', last4: row.customers.run_card_last4 || '••••', needsZip: !row.customers.run_card_zip }
+      ? {
+          brand: row.customers.run_card_brand || 'card',
+          last4: row.customers.run_card_last4 || '••••',
+          needsZip: !row.customers.run_card_zip,
+          // American Express prohibits surcharging — an Amex on the
+          // surcharge-enabled MID declines "Surcharge Not Supported" every
+          // time, so the run sends instead of charging (like a missing ZIP).
+          noSurcharge: String(row.customers.run_card_brand || '').toLowerCase() === 'amex',
+        }
       : null,
     number: row.number,
     status: row.status,
