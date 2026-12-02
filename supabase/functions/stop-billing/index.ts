@@ -171,6 +171,7 @@ async function draftStopLine(stopId: string, byName?: string | null) {
   }
 
   let invoice: Record<string, any>
+  let applied = 0 // open-credit amount auto-applied (one-time branch, mig 0079)
   if (isOneTime) {
     // Fresh single-line draft, scheduled to email out this evening.
     invoice = (await sbPost("invoices", {
@@ -196,9 +197,46 @@ async function draftStopLine(stopId: string, byName?: string | null) {
   })
 
   if (isOneTime) {
-    await sbPost("invoice_scheduled_sends", {
-      invoice_id: invoice.id, channel: "email", send_at: tonightEastern(), status: "pending",
-    })
+    // Auto-apply any open credit (mig 0079) — the customer's portal promised
+    // the credit lands on their next invoice. Apply oldest first, up to the
+    // line total; a partial credit keeps its remainder open.
+    const openCredits = await sbGet(
+      `credits?customer_id=eq.${prop.customer_id}&status=eq.open&select=id,amount&order=created_at.asc`,
+    )
+    const now = new Date().toISOString()
+    for (const c of openCredits) {
+      const amt = Number(c.amount || 0)
+      if (!(amt > 0) || applied >= price) continue
+      const use = Math.min(amt, price - applied)
+      applied += use
+      if (use >= amt) {
+        await sbPatch(`credits?id=eq.${c.id}`, { status: "applied", applied_invoice_id: invoice.id, applied_at: now })
+      } else {
+        await sbPatch(`credits?id=eq.${c.id}`, { amount: amt - use })
+      }
+    }
+    if (applied > 0) {
+      await sbPost("invoice_line_items", {
+        invoice_id: invoice.id, stop_id: null,
+        title: "Credit — applied from credit balance",
+        description: "Open credit applied automatically to this one-time invoice",
+        quantity: 1, unit_price: -applied, amount: -applied,
+        position: ((last[0]?.position ?? -1) + 2),
+      })
+    }
+    const newTotal = Math.max(0, price - applied)
+    if (applied >= price) {
+      // Credit covered the whole job — nothing to charge or email out.
+      await sbPatch(`invoices?id=eq.${invoice.id}`, {
+        subtotal: price, total: 0, status: "paid", paid_at: now,
+        payment_note: `Covered in full by credit balance (${money(applied)}) — no charge.`,
+      })
+    } else {
+      await sbPatch(`invoices?id=eq.${invoice.id}`, { subtotal: price, total: newTotal })
+      await sbPost("invoice_scheduled_sends", {
+        invoice_id: invoice.id, channel: "email", send_at: tonightEastern(), status: "pending",
+      })
+    }
   } else {
     const subtotal = Number(invoice.subtotal || 0) + price
     await sbPatch(`invoices?id=eq.${invoice.id}`, { subtotal, total: Math.max(0, subtotal - Number(invoice.discount || 0)) })
@@ -206,7 +244,7 @@ async function draftStopLine(stopId: string, byName?: string | null) {
 
   await logActivity(
     isOneTime
-      ? `One-time job invoiced — ${title} (${money(price)}) on draft ${invoice.number}, email scheduled for tonight`
+      ? `One-time job invoiced — ${title} (${money(price)}) on draft ${invoice.number}${applied ? `, ${money(applied)} credit applied` : ""}, ${applied >= price ? "covered in full by credit" : "email scheduled for tonight"}`
       : price === 0
         ? `${title} at ${prop.address || "property"} — 5th-week pickup drafted FREE on ${invoice.number} (flat monthly plan)`
         : `Invoiced ${title} at ${prop.address || "property"} — ${money(price)} added to draft ${invoice.number}`,
@@ -216,7 +254,8 @@ async function draftStopLine(stopId: string, byName?: string | null) {
   return {
     ok: true, added: true, one_time: isOneTime,
     invoice: invoice.number, title, price,
-    scheduled_email: isOneTime ? "tonight" : null,
+    credit_applied: isOneTime && applied > 0 ? applied : null,
+    scheduled_email: isOneTime && applied < price ? "tonight" : null,
     by: byName || null,
   }
 }

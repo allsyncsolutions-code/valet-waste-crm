@@ -644,6 +644,16 @@ async function portalData(cust: any) {
     .filter((i: any) => i.status === "sent")
     .reduce((s: number, i: any) => s + Number(i.total || 0), 0)
 
+  // Open credits (mig 0079) — issued when staff flag a mistaken line on a paid
+  // invoice and mark it as credit. Shown on the portal and auto-applied to the
+  // customer's next invoice.
+  const credits = await sbGet(
+    `credits?customer_id=eq.${cust.id}&status=eq.open&select=amount,reason,created_at`,
+  )
+  const creditBalance = (credits as any[]).reduce(
+    (s: number, c: any) => s + Number(c.amount || 0), 0,
+  )
+
   const quotes = await sbGet(
     `quotes?customer_id=eq.${cust.id}&status=in.(sent,approved,declined)&select=id,number,title,notes,line_items,subtotal,total,status,sent_at,responded_at,response_note,created_at&order=created_at.desc&limit=24`,
   )
@@ -686,6 +696,7 @@ async function portalData(cust: any) {
     },
     invoices,
     balance_due: balanceDue,
+    credit_balance: creditBalance,
     quotes,
     requests: (requests as any[]).map((r) => ({
       ...r,
