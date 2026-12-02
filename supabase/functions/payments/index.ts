@@ -1011,7 +1011,12 @@ Deno.serve(async (req) => {
 
         try {
           const cents = Math.round(Number(inv.total || 0) * 100)
-          const hasCard = !!(cust.run_vault_id && cust.run_card_zip)
+          const brand = String(cust.run_card_brand || "").toLowerCase()
+          // American Express prohibits surcharging (and debit can never be
+          // surcharged) — a saved Amex on the surcharge-enabled MID declines
+          // with "Surcharge Not Supported" every time. Don't waste the
+          // attempt: send the invoice instead and flag the row.
+          const hasCard = !!(cust.run_vault_id && cust.run_card_zip) && brand !== "amex"
           if (hasCard && cents >= 50) {
             // Card on file: mark sent (no invoice email — the customer gets a
             // receipt AFTER the charge), then charge, one at a time.
@@ -1071,6 +1076,10 @@ Deno.serve(async (req) => {
               // board so a plain "sent" doesn't hide why it wasn't charged.
               row.detail = "Saved card missing billing ZIP"
               row.warn = "card_missing_zip"
+            }
+            if (!hasCard && cust.run_vault_id && cust.run_card_zip && brand === "amex") {
+              row.detail = "Amex doesn't support surcharges — invoice sent instead of charging"
+              row.warn = "card_amex_no_surcharge"
             }
             if (cust.email) {
               const r = await emailInvoiceInternal(String(inv.id), body.origin)
@@ -1170,7 +1179,7 @@ Deno.serve(async (req) => {
       const { token, mid: cardMid, env } = await getAccessToken(settings)
       const mid = isAch ? (settings.run_ach_mid || "") : cardMid
       if (isAch && !mid) return json({ error: "ACH payments aren't configured yet — please pay by card or contact us." }, 400)
-      const cust = (await sbGet(`customers?id=eq.${inv.customer_id}&select=id,name,email,phone,run_vault_id,run_vault_holder_id,run_card_zip`))[0] || {}
+      const cust = (await sbGet(`customers?id=eq.${inv.customer_id}&select=id,name,email,phone,run_vault_id,run_vault_holder_id,run_card_zip,run_card_brand`))[0] || {}
 
       const chargeBody: ChargeBody = {
         mid,
@@ -1206,6 +1215,9 @@ Deno.serve(async (req) => {
           // Staff "Take payment" with the customer's card on file (vaulted).
           if (!cust.run_vault_id) return json({ error: "No saved card on file for this customer." }, 400)
           if (!cust.run_card_zip) return json({ error: "This saved card has no billing ZIP on file — ask the client to re-save it from their portal, or charge a card entered manually." }, 400)
+          if (String(cust.run_card_brand || "").toLowerCase() === "amex") {
+            return json({ error: "This saved card is an American Express — Amex doesn't support the surcharge program on this account, so the charge would decline. Send the client the invoice to pay another way, or enter a different card." }, 400)
+          }
           chargeBody.vault_id = cust.run_vault_id
           chargeBody.vault_holder_id = cust.run_vault_holder_id || undefined
           chargeBody.account_zip = cust.run_card_zip

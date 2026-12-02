@@ -1741,6 +1741,11 @@ function TakePaymentModal({ inv, cfg, onClose, onPaid }) {
                 <button onClick={chargeSaved} disabled={busy} style={{ ...primaryBtn, width: '100%', padding: '12px 16px', opacity: busy ? 0.6 : 1 }}>
                   {busy ? 'Working…' : `Charge saved ${String(inv.savedCard.brand).toUpperCase()} ••${inv.savedCard.last4} — ${money(chargeTotal)}`}
                 </button>
+                {inv.savedCard.noSurcharge && (
+                  <div style={{ background: '#fdf6ec', border: '1px solid #f0dcb0', color: '#8a6320', borderRadius: 9, padding: '8px 11px', fontSize: 12, marginTop: 8 }}>
+                    American Express doesn't support surcharges on this account — this charge will be blocked. Send the invoice instead, or enter a different card.
+                  </div>
+                )}
                 {!wantKeyed && (
                   <div style={{ textAlign: 'center', marginTop: 12 }}>
                     <button onClick={() => setWantKeyed(true)} disabled={busy} style={{ background: 'none', border: 'none', color: '#5d6b63', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}>
