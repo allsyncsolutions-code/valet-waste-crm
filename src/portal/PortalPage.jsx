@@ -470,6 +470,19 @@ function HomeTab({ data, nextPickup, pendingQuotes, excessCount, go, shared, onS
       </div>
       )}
 
+      {/* open credit — issued when we corrected a mistaken charge; applied to
+          the next invoice automatically (mig 0079 credits ledger) */}
+      {!shared && Number(data.credit_balance || 0) > 0 && (
+        <div onClick={() => go('invoices')} style={{ ...card, background: '#eef7f1', border: `1px solid ${GREEN}33`, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span style={{ fontSize: 20 }}>🧾</span>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: '#1a2420' }}>You have {money(data.credit_balance)} in credit</div>
+            <div style={{ fontSize: 12, color: '#5d6b63', marginTop: 2 }}>Automatically applied to your next invoice.</div>
+          </div>
+          <span style={{ color: GREEN, fontWeight: 700 }}>›</span>
+        </div>
+      )}
+
       {pendingQuotes.length > 0 && (
         <div onClick={() => go('quotes')} style={{ ...card, background: '#faf3e2', border: '1px solid #ecd9a8', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 10 }}>
           <span style={{ fontSize: 17 }}>📋</span>

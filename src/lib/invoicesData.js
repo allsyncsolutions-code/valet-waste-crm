@@ -112,6 +112,8 @@ function mapInvoice(row) {
       unitPrice: num(li.unit_price),
       amount: num(li.amount),
       stopId: li.stop_id || null,
+      mistake: !!li.mistake,
+      mistakeNote: li.mistake_note || '',
     }))
   return {
     id: row.id,
@@ -159,6 +161,7 @@ function mapInvoice(row) {
     declineCode: row.decline_code || '',
     declineNote: row.decline_note || '',
     declinedAt: row.declined_at || null,
+    creditStatus: row.credit_status || null, // null | 'needed' (mistake flagged) | 'credited' (credit issued)
     createdAt: row.created_at,
     archivedAt: row.archived_at || null, // archive = void + keep (mig 0078)
     archivedBy: row.archived_by || null,
@@ -468,6 +471,145 @@ export async function deleteInvoice(id, number) {
   const { error } = await supabase.from('invoices').delete().eq('id', id)
   if (error) throw error
   logActivity({ type: 'invoice_deleted', summary: `Deleted invoice ${number || ''}`.trim(), entityType: 'invoice' })
+}
+
+// ── Credits ────────────────────────────────────────────────────────────────
+// A staff member flags a mistaken line on a PAID invoice → the invoice is
+// marked credit_status='needed'. An admin then "marks it as credit": an open
+// credit row is created for the customer, the invoice becomes 'credited', and
+// the portal shows the credit. Open credits apply to the customer's next
+// invoice (a manual "Apply credit" button on drafts, or automatically when a
+// one-time / stop-billing invoice is generated).
+
+// Flag (or unflag) a line item as a mistake. While any line is flagged the
+// invoice is marked 'Credit or Refund needed'; unflagging every line clears
+// that if no credit has been issued yet.
+export async function flagLineMistake(invoice, lineItemId, flagged, note, byName) {
+  const { error } = await supabase
+    .from('invoice_line_items')
+    .update({ mistake: !!flagged, mistake_note: flagged ? (note || '').trim() || null : null })
+    .eq('id', lineItemId)
+  if (error) throw error
+
+  const { data: lines } = await supabase
+    .from('invoice_line_items')
+    .select('id, mistake, amount, quantity, unit_price')
+    .eq('invoice_id', invoice.id)
+  const anyFlagged = (lines || []).some((l) => l.mistake)
+
+  if (invoice.creditStatus !== 'credited') {
+    await supabase
+      .from('invoices')
+      .update({ credit_status: anyFlagged ? 'needed' : null })
+      .eq('id', invoice.id)
+  }
+  const line = (lines || []).find((l) => l.id === lineItemId)
+  const amt = line ? round2(num(line.quantity) * num(line.unit_price)) : 0
+  logActivity({
+    type: 'invoice_updated',
+    summary: `${flagged ? 'Flagged' : 'Unflagged'} a mistaken line (${money(amt)}) on paid invoice ${invoice.number}${byName ? ` — ${byName}` : ''}`,
+    entityType: 'invoice',
+    entityId: invoice.id,
+  })
+}
+
+// Admin resolves a 'needed' invoice by issuing a credit for the flagged lines.
+export async function markInvoiceAsCredit(invoice, byName) {
+  const { data: lines } = await supabase
+    .from('invoice_line_items')
+    .select('id, mistake, quantity, unit_price')
+    .eq('invoice_id', invoice.id)
+  const flagged = (lines || []).filter((l) => l.mistake)
+  if (!flagged.length) throw new Error('Flag at least one line as a mistake first.')
+  const amount = round2(flagged.reduce((s, l) => s + round2(num(l.quantity) * num(l.unit_price)), 0))
+  if (amount <= 0) throw new Error('The flagged lines total $0.00 — nothing to credit.')
+
+  const { error: insErr } = await supabase.from('credits').insert({
+    customer_id: invoice.customerId,
+    amount,
+    reason: `Credit for invoice ${invoice.number}`,
+    source_invoice_id: invoice.id,
+    source_line_item_id: flagged[0].id,
+    status: 'open',
+    created_by: byName || null,
+  })
+  if (insErr) throw insErr
+
+  await supabase
+    .from('invoices')
+    .update({ credit_status: 'credited', payment_note: `Credit of ${money(amount)} issued — shown on the customer's portal and applied to their next invoice.` })
+    .eq('id', invoice.id)
+
+  logActivity({
+    type: 'invoice_updated',
+    summary: `Issued a ${money(amount)} credit from invoice ${invoice.number}${byName ? ` — ${byName}` : ''}`,
+    entityType: 'invoice',
+    entityId: invoice.id,
+  })
+  return amount
+}
+
+// Open (unused) credit balance for a customer — shown on drafts so staff can
+// apply it, and on the customer's portal.
+export async function loadOpenCredit(customerId) {
+  if (!customerId) return 0
+  const { data } = await supabase
+    .from('credits')
+    .select('amount')
+    .eq('customer_id', customerId)
+    .eq('status', 'open')
+  return round2((data || []).reduce((s, c) => s + num(c.amount), 0))
+}
+
+// Apply open credit to a DRAFT invoice: adds a visible negative line item and
+// marks the credit(s) applied. Caller refetches the invoice afterwards.
+export async function applyCreditToInvoice(invoice, creditIds) {
+  if (!creditIds.length) return 0
+  const { data: credits } = await supabase
+    .from('credits')
+    .select('id, amount')
+    .in('id', creditIds)
+    .eq('status', 'open')
+  if (!credits?.length) return 0
+  const applied = round2(credits.reduce((s, c) => s + num(c.amount), 0))
+
+  const { data: maxPos } = await supabase
+    .from('invoice_line_items')
+    .select('position')
+    .eq('invoice_id', invoice.id)
+    .order('position', { ascending: false })
+    .limit(1)
+  const position = (maxPos?.[0]?.position ?? -1) + 1
+  const { error: lineErr } = await supabase.from('invoice_line_items').insert({
+    invoice_id: invoice.id,
+    title: 'Credit — applied from credit balance',
+    description: `Open credit applied (${credits.length} credit${credits.length > 1 ? 's' : ''})`,
+    quantity: 1,
+    unit_price: -applied,
+    amount: -applied,
+    position,
+  })
+  if (lineErr) throw lineErr
+
+  const now = new Date().toISOString()
+  for (const c of credits) {
+    await supabase
+      .from('credits')
+      .update({ status: 'applied', applied_invoice_id: invoice.id, applied_at: now })
+      .eq('id', c.id)
+  }
+  await supabase
+    .from('invoices')
+    .update({ total: Math.max(0, round2(num(invoice.total) - applied)) })
+    .eq('id', invoice.id)
+
+  logActivity({
+    type: 'invoice_updated',
+    summary: `Applied ${money(applied)} of open credit to invoice ${invoice.number}`,
+    entityType: 'invoice',
+    entityId: invoice.id,
+  })
+  return applied
 }
 
 // Fold one draft's line items into another draft — an existing one (targetId)

@@ -30,6 +30,10 @@ import {
   mergeInvoiceInto,
   archiveInvoice,
   presetRange,
+  flagLineMistake,
+  markInvoiceAsCredit,
+  loadOpenCredit,
+  applyCreditToInvoice,
 } from '../lib/invoicesData.js'
 import { loadStopPhotos } from '../lib/photosData.js'
 import { currentActorName } from '../lib/activityData.js'
@@ -370,6 +374,35 @@ export default function Invoices({ app }) {
     if (errs.length) setErr(`Sent, but ${errs[0]}`)
   })
 
+  // Credits: flag a mistaken line on a PAID invoice (staff), then an admin
+  // resolves it by issuing a credit that shows on the customer's portal.
+  const onFlagMistake = (lineItemId, flagged) => action(async () => {
+    const note = flagged ? window.prompt('Why is this line a mistake? (optional — shown in the activity log)') : null
+    const who = await currentActorName().catch(() => null)
+    await flagLineMistake(cur, lineItemId, flagged, note, who)
+  })
+  const onMarkCredit = () => action(async () => {
+    if (!window.confirm(`Issue a credit for the flagged lines on ${cur.number}? The credit appears on the customer's portal and is applied to their next invoice.`)) return
+    const who = await currentActorName().catch(() => null)
+    await markInvoiceAsCredit(cur, who)
+  })
+  // Apply the customer's open credit balance to a DRAFT invoice.
+  const [openCredit, setOpenCredit] = useState(0)
+  useEffect(() => {
+    if (!cur || cur.status !== 'draft') { setOpenCredit(0); return }
+    loadOpenCredit(cur.customerId).then(setOpenCredit).catch(() => setOpenCredit(0))
+  }, [cur?.id, cur?.status, cur?.customerId])
+  const onApplyCredit = () => action(async () => {
+    const { data: credits } = await supabase
+      .from('credits')
+      .select('id')
+      .eq('customer_id', cur.customerId)
+      .eq('status', 'open')
+    if (!credits?.length) throw new Error('No open credit for this customer.')
+    if (!window.confirm(`Apply ${money(openCredit)} of open credit to ${cur.number}? It appears as a line item and the balance drops to $0.`)) return
+    await applyCreditToInvoice(cur, credits.map((c) => c.id))
+  })
+
   async function refreshSends(invoiceId) {
     if (!invoiceId) { setPendingSends([]); return }
     try {
@@ -680,6 +713,12 @@ export default function Invoices({ app }) {
                   {inv.status !== 'paid' && inv.status !== 'void' && inv.declineNote && (
                     <span title={`${inv.declineNote} — needs follow-up`} style={{ fontFamily: MONO, fontSize: 9.5, color: '#c0492f', background: '#fdecea', padding: '1px 6px', borderRadius: 5, marginLeft: 4 }}>⚠ Declined</span>
                   )}
+                  {inv.creditStatus === 'needed' && (
+                    <span title="A line was flagged as a mistake — credit or refund needed" style={{ fontFamily: MONO, fontSize: 9.5, color: '#8a6320', background: '#fdf3ec', padding: '1px 6px', borderRadius: 5, marginLeft: 4 }}>⚑ Credit?</span>
+                  )}
+                  {inv.creditStatus === 'credited' && (
+                    <span title="A credit was issued from this invoice — visible on the customer's portal" style={{ fontFamily: MONO, fontSize: 9.5, color: '#1f7a4d', background: '#e7f1eb', padding: '1px 6px', borderRadius: 5, marginLeft: 4 }}>🧾 Credited</span>
+                  )}
                 </div>
               </div>
             )
@@ -693,7 +732,7 @@ export default function Invoices({ app }) {
               Select an invoice, or create a new one.
             </div>
           )}
-          {cur && <InvoiceDetail inv={cur} settings={settings} paymentsOk={paymentsOk} busy={busy} onEdit={() => openEdit(cur)} onMarkPaid={onMarkPaid} onSendSms={onSendSms} onSendEmail={onSendEmail} onSendBoth={onSendBoth} onSchedule={openSchedule} pendingSends={pendingSends} onCancelSend={onCancelSend} onDelete={onDelete} onArchive={onArchive} onTakePayment={payCfg ? () => setTakePay(true) : null} onAddPhotos={() => setPhotosOpen(true)} onEditBillTo={onEditBillTo} onMerge={openMerge} onDownloadPdf={onDownloadPdf} />}
+          {cur && <InvoiceDetail inv={cur} settings={settings} paymentsOk={paymentsOk} busy={busy} onEdit={() => openEdit(cur)} onMarkPaid={onMarkPaid} onSendSms={onSendSms} onSendEmail={onSendEmail} onSendBoth={onSendBoth} onSchedule={openSchedule} pendingSends={pendingSends} onCancelSend={onCancelSend} onDelete={onDelete} onArchive={onArchive} onTakePayment={payCfg ? () => setTakePay(true) : null} onAddPhotos={() => setPhotosOpen(true)} onEditBillTo={onEditBillTo} onMerge={openMerge} onDownloadPdf={onDownloadPdf} onFlagMistake={onFlagMistake} onMarkCredit={onMarkCredit} onApplyCredit={openCredit > 0 ? onApplyCredit : null} openCredit={openCredit} />}
         </div>
       </div>
 
@@ -1014,7 +1053,7 @@ function useStopNoteMap(stopIds) {
   return byStop
 }
 
-function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, onSendSms, onSendEmail, onSendBoth, onSchedule, pendingSends, onCancelSend, onDelete, onArchive, onTakePayment, onAddPhotos, onEditBillTo, onMerge, onDownloadPdf }) {
+function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, onSendSms, onSendEmail, onSendBoth, onSchedule, pendingSends, onCancelSend, onDelete, onArchive, onTakePayment, onAddPhotos, onEditBillTo, onMerge, onDownloadPdf, onFlagMistake, onMarkCredit, onApplyCredit, openCredit }) {
   const meta = STATUS_META[inv.status] || STATUS_META.draft
   const company = settings || {}
   const contactBits = [company.company_phone, company.company_email, company.company_address].filter(Boolean)
@@ -1117,11 +1156,23 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
           const photos = it.stopId ? mergedByStop[it.stopId] || [] : []
           const stopNote = it.stopId ? noteByStop[it.stopId] : ''
           return (
-          <div key={it.id} style={{ display: 'grid', gridTemplateColumns: '1fr 50px 90px 90px', gap: 8, padding: '9px 10px', borderBottom: '1px solid #f5f6f4', fontSize: 13, alignItems: 'start' }}>
+          <div key={it.id} style={{ display: 'grid', gridTemplateColumns: '1fr 50px 90px 90px', gap: 8, padding: '9px 10px', borderBottom: '1px solid #f5f6f4', fontSize: 13, alignItems: 'start', background: it.mistake ? '#fdf3ec' : undefined }}>
             <div style={{ color: '#1a2420' }}>
               {it.title ? <div style={{ fontWeight: 700, fontSize: 13, color: '#1a2420', marginBottom: 2 }}>{it.title}</div> : null}
               {it.description ? <RichText text={it.description} style={{ fontSize: 13, color: '#1a2420' }} /> : (it.title ? null : '—')}
               {stopNote ? <div style={{ fontSize: 11.5, color: '#7c8a82', fontStyle: 'italic', marginTop: 3 }}>📝 {stopNote}</div> : null}
+              {it.mistake && <div style={{ fontSize: 11.5, color: '#b07a1e', fontWeight: 600, marginTop: 3 }}>⚑ Flagged as a mistake{it.mistakeNote ? ` — ${it.mistakeNote}` : ''}</div>}
+              {inv.status === 'paid' && (
+                <button
+                  className="print-hide"
+                  onClick={() => onFlagMistake(it.id, !it.mistake)}
+                  disabled={inv.creditStatus === 'credited' || busy}
+                  title={inv.creditStatus === 'credited' ? 'The credit for this invoice has already been issued' : it.mistake ? 'Unflag this line' : 'Flag this line as a mistake — marks the invoice “Credit or Refund needed”'}
+                  style={{ marginTop: 5, background: 'none', border: 'none', padding: 0, fontSize: 11.5, fontWeight: 600, color: it.mistake ? '#9aa69e' : '#b07a1e', cursor: inv.creditStatus === 'credited' || busy ? 'not-allowed' : 'pointer', opacity: inv.creditStatus === 'credited' ? 0.5 : 1 }}
+                >
+                  {it.mistake ? '↩ Unflag' : '⚑ Flag mistake'}
+                </button>
+              )}
               {photos.length > 0 && (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 72px)', gap: 6, marginTop: 7 }}>
                   {photos.map((u, j) => (
@@ -1134,7 +1185,7 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
             </div>
             <div style={{ textAlign: 'center', fontFamily: MONO, color: '#5d6b63', paddingTop: 2 }}>{it.quantity}</div>
             <div style={{ textAlign: 'right', fontFamily: MONO, color: '#5d6b63', paddingTop: 2 }}>{money(it.unitPrice)}</div>
-            <div style={{ textAlign: 'right', fontFamily: MONO, paddingTop: 2 }}>{money(it.amount)}</div>
+            <div style={{ textAlign: 'right', fontFamily: MONO, paddingTop: 2, color: it.mistake ? '#b07a1e' : undefined }}>{money(it.amount)}</div>
           </div>
           )
         })}
@@ -1161,6 +1212,20 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
         {inv.archivedAt && (
           <div className="print-hide" style={{ marginTop: 10, background: '#fbf6e7', border: '1px solid #e8d79a', borderRadius: 9, padding: '8px 12px', fontSize: 12, color: '#6d5711' }}>
             <b>🗄 Archived</b>{inv.archivedBy ? ` by ${inv.archivedBy}` : ''} on {fmtDate(String(inv.archivedAt).slice(0, 10))} — voided and kept for history.
+          </div>
+        )}
+
+        {/* credit status: a flagged mistake on a paid invoice → admin issues a
+            credit that shows on the customer's portal and applies to their
+            next invoice */}
+        {inv.creditStatus === 'needed' && (
+          <div className="print-hide" style={{ marginTop: 10, background: '#fdf3ec', border: '1px solid #ecc89a', borderRadius: 9, padding: '8px 12px', fontSize: 12, color: '#8a6320' }}>
+            <b>Credit or Refund needed</b> — {(inv.items || []).filter((it) => it.mistake).length} line(s) flagged as a mistake. Use “Mark as credit” below to issue a credit the customer sees on their portal.
+          </div>
+        )}
+        {inv.creditStatus === 'credited' && (
+          <div style={{ marginTop: 10, background: '#e7f1eb', border: '1px solid #cfe7da', borderRadius: 9, padding: '8px 12px', fontSize: 12, color: '#1f7a4d' }}>
+            <b>Credit issued</b> — the customer has a credit on their portal, applied to their next invoice.
           </div>
         )}
 
@@ -1273,6 +1338,12 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
           <button onClick={onTakePayment} disabled={busy} style={{ background: '#fff', border: '1px solid #cfe0d5', color: '#1f7a4d', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>💳 Take payment</button>
         )}
         {inv.status !== 'paid' && <button onClick={onMarkPaid} disabled={busy} style={{ background: '#1f7a4d', color: '#fff', border: 'none', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>Mark paid</button>}
+        {inv.status === 'paid' && inv.creditStatus === 'needed' && (
+          <button onClick={onMarkCredit} disabled={busy} title="Issue a credit for the flagged lines — it appears on the customer's portal and is applied to their next invoice" style={{ background: '#fff', border: '1px solid #ecc89a', color: '#8a6320', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🧾 Mark as credit</button>
+        )}
+        {inv.status === 'draft' && onApplyCredit && (
+          <button onClick={onApplyCredit} disabled={busy} title="Apply the customer's open credit balance as a line item on this draft" style={{ background: '#fff', border: '1px solid #cfe0d5', color: '#1f7a4d', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🧾 Apply credit ({money(openCredit)})</button>
+        )}
         <button onClick={onAddPhotos} disabled={busy} title="Attach photos or files (PDFs, receipts, contracts…) to this invoice — with or without a service visit. Attachments go out with the email / pay page." style={{ background: '#fff', border: '1px solid #dde2dd', color: '#1a2420', borderRadius: 9, padding: '10px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>📎 Photos & files</button>
         {!inv.archivedAt && (
           <button onClick={onArchive} disabled={busy} title="Void this invoice AND keep it as history — for mistakes that were sent. It leaves the daily boards but stays findable under 🗄 Archived." style={{ background: '#fff', border: '1px solid #e3d6a8', color: '#8a6d1e', borderRadius: 9, padding: '10px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🗄 Archive</button>
