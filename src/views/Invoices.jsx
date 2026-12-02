@@ -616,7 +616,7 @@ export default function Invoices({ app }) {
         <span style={{ width: 6 }} />
         {FILTERS.map(([id, label]) => {
           const on = filter === id
-          const n = id === 'all' ? lineFiltered.length : id === 'tipped' ? lineFiltered.filter((i) => i.status === 'paid' && i.tipAmount > 0).length : lineFiltered.filter((i) => i.status === id).length
+          const n = id === 'all' ? lineFiltered.length : id === 'tipped' ? lineFiltered.filter((i) => i.status === 'paid' && i.tipAmount > 0).length : id === 'dec1' ? invoices.filter(isDec1Correction).length : id === 'archived' ? lineFiltered.filter((i) => i.archivedAt).length : lineFiltered.filter((i) => i.status === id).length
           return (
             <button key={id} onClick={() => setFilter(id)} style={{ background: on ? '#1f7a4d' : '#f3f5f2', color: on ? '#fff' : '#5d6b63', border: 'none', borderRadius: 8, padding: '6px 11px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>{label} {n ? `· ${n}` : ''}</button>
           )
