@@ -1545,10 +1545,16 @@ function TakePaymentModal({ inv, cfg, onClose, onPaid }) {
   const [zip, setZip] = useState('') // keyed card's billing zip — required (surcharge-enabled MID)
   const [runnerReady, setRunnerReady] = useState(false)
   const [formKey, setFormKey] = useState(0) // bump = remount the Runner form
+  // With a saved card on file the card form is loaded LAZILY — only if the
+  // staff member asks to key a different card. Runner.js comes off Run's CDN
+  // (Cloudflare-fronted); some remote networks / VPNs / blockers can't reach
+  // it, and that must never block the saved-card charge (which is a purely
+  // server-side vault charge and needs nothing from the browser).
+  const [wantKeyed, setWantKeyed] = useState(!inv.savedCard)
   const runnerRef = useRef(null)
 
   useEffect(() => {
-    if (!cfg?.public_key) return
+    if (!cfg?.public_key || !wantKeyed) return
     let cancelled = false
     setRunnerErr('')
     loadRunner().then((Runner) => {
@@ -1566,7 +1572,7 @@ function TakePaymentModal({ inv, cfg, onClose, onPaid }) {
       setRunnerReady(true)
     }).catch((e) => { if (!cancelled) setRunnerErr(e.message || String(e)) })
     return () => { cancelled = true; runnerRef.current = null }
-  }, [cfg?.public_key, cfg?.mid, cfg?.env, formKey])
+  }, [cfg?.public_key, cfg?.mid, cfg?.env, formKey, wantKeyed])
 
   // Runner's fields are single-use (a tokenize consumes them even when the
   // charge fails) — remount the container to recover; there's no reset() API.
@@ -1665,16 +1671,23 @@ function TakePaymentModal({ inv, cfg, onClose, onPaid }) {
                 <button onClick={chargeSaved} disabled={busy} style={{ ...primaryBtn, width: '100%', padding: '12px 16px', opacity: busy ? 0.6 : 1 }}>
                   {busy ? 'Working…' : `Charge saved ${String(inv.savedCard.brand).toUpperCase()} ••${inv.savedCard.last4} — ${money(chargeTotal)}`}
                 </button>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '14px 0' }}>
-                  <div style={{ flex: 1, height: 1, background: '#e6eae6' }} />
-                  <span style={{ fontSize: 11.5, color: '#9aa69e' }}>or enter a card</span>
-                  <div style={{ flex: 1, height: 1, background: '#e6eae6' }} />
-                </div>
+                {!wantKeyed && (
+                  <div style={{ textAlign: 'center', marginTop: 12 }}>
+                    <button onClick={() => setWantKeyed(true)} disabled={busy} style={{ background: 'none', border: 'none', color: '#5d6b63', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}>
+                      or enter a different card
+                    </button>
+                  </div>
+                )}
               </>
             )}
 
             {/* Runner.js owns #run-take-form's children — keep React out of it
-                (rendering inside breaks reconciliation → removeChild crash). */}
+                (rendering inside breaks reconciliation → removeChild crash).
+                With a saved card the form mounts only on demand: Runner.js
+                loads from Run's CDN, which some remote networks can't reach,
+                and that must never block the saved-card charge. */}
+            {wantKeyed && (
+              <>
             <div key={formKey} id="run-take-form" style={{ minHeight: 64, marginBottom: 6 }} />
             {!runnerReady && !runnerErr && <div style={{ color: '#9aa69e', fontSize: 12.5, padding: '0 2px 8px' }}>Loading secure card form…</div>}
             {runnerErr && (
@@ -1695,6 +1708,8 @@ function TakePaymentModal({ inv, cfg, onClose, onPaid }) {
               Card details are entered in a secure Run Payments field — they never touch this app's code or database.
               Amounts include the 3% credit card surcharge the client pays (debit cards pay {money(inv.total)} — never surcharged).
             </div>
+              </>
+            )}
                 </>
               )
             })()}
