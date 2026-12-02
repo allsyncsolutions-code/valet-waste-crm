@@ -54,6 +54,7 @@ export default function PayPage({ slug, invoiceId }) {
   const [saveCard, setSaveCard] = useState(false)
   const [tip, setTip] = useState(0) // dollars, customer-chosen; charged on top of inv.total
   const [zip, setZip] = useState('') // card's billing zip — required (surcharge-enabled MID)
+  const [achType, setAchType] = useState('personal') // 'personal' (PPD) | 'business' (CCD) — payer picks; we can't detect it from bank numbers
   const [formKey, setFormKey] = useState(0) // bump = remount the Runner form
   const runnerRef = useRef(null)
   const formRef = useRef(null)
@@ -138,6 +139,7 @@ export default function PayPage({ slug, invoiceId }) {
           invoice_id: String(inv.id),
           payment_kind: isAch ? 'ach' : undefined,
           account_token: t.account_token || t.token,
+          account_type: isAch ? achType : undefined,
           ...(isAch ? {} : { expiration: t.expiry, cvn: t.cvv, account_zip: zip.trim(), save_card: saveCard }),
           tip_amount: isAch ? 0 : tip,
         },
@@ -385,6 +387,24 @@ export default function PayPage({ slug, invoiceId }) {
           {method === 'ach' && !payment.ach?.available && (
             <div style={{ background: '#faf3e2', border: '1px solid #ecd9a8', color: '#8a6414', borderRadius: 9, padding: '11px 13px', fontSize: 13, lineHeight: 1.55 }}>
               Bank account (ACH) payments are <b>temporarily unavailable</b> while we finish setting them up. Please pay by card — or contact us and we'll help you pay directly from your bank.
+            </div>
+          )}
+          {method === 'ach' && !!payment.ach?.available && (
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ fontSize: 12, color: '#5d6b63', fontWeight: 600, marginBottom: 5 }}>What kind of account is this?</div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {[['personal', '👤 Personal'], ['business', '🏢 Business']].map(([v, label]) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setAchType(v)}
+                    style={{ flex: 1, cursor: 'pointer', fontSize: 13, fontWeight: 700, padding: '9px 8px', borderRadius: 9, border: `1px solid ${achType === v ? GREEN : '#dde2dd'}`, background: achType === v ? '#e7f1eb' : '#fff', color: achType === v ? GREEN : '#5d6b63' }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div style={{ fontSize: 11, color: '#9aa69e', marginTop: 5 }}>Personal accounts debit as PPD; business accounts as CCD.</div>
             </div>
           )}
           {/* Runner.js owns everything inside #run-standalone-form — React must

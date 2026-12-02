@@ -372,8 +372,12 @@ function explainDecline(res: Record<string, unknown>): { summary: string, note: 
 // side since 2026-11-30): every ACH charge declines "doc type web not allowed"
 // (code 99) no matter whose bank account it is. Detect that specific decline so
 // the pay screens can offer "queue my bank payment" instead of a dead end.
-function isAchWebBlocked(res: Record<string, unknown>): boolean {
-  return /doc type web not allowed/i.test(String(res.resp_text || "")) || String(res.response_code ?? "") === "99"
+// Run hasn't enabled the requested ACH entry class on the MID — the gateway
+// answers "doc type ppd not allowed" / "doc type ccd not allowed" etc. with
+// response code 99. (WEB was the original blocker; any entry class can be
+// blocked per-MID the same way.)
+function isAchEntryBlocked(res: Record<string, unknown>): boolean {
+  return /doc type \w+ not allowed/i.test(String(res.resp_text || "")) || String(res.response_code ?? "") === "99"
 }
 
 // ---- invoice email (SendGrid) -------------------------------------------------
@@ -1194,12 +1198,17 @@ Deno.serve(async (req) => {
       }
       if (isAch) {
         if (!body.account_token) return json({ error: "Missing tokenized bank account." }, 400)
+        // SEC code: these are contractual service payments, not one-off web
+        // authorizations — Run (Bob, 2026-12-02): send PPD (personal account)
+        // or CCD (business account), NOT WEB. The bank form's own account-type
+        // field is checking/savings/ledger only, so the payer picks personal
+        // vs business at checkout and we send the matching entry class.
+        // ach_discretionary_data is required for WEB only — omitted for PPD/CCD.
         Object.assign(chargeBody, {
           account_token: String(body.account_token),
           com_ind: "E", // e-commerce (single letter — the gateway 400s on "ecomm")
           payment_description: `Invoice ${inv.number}`,
-          entry_class: "WEB",
-          ach_discretionary_data: "S", // single transaction (required for WEB)
+          entry_class: body.account_type === "business" ? "CCD" : "PPD",
           credit_or_debit: "debit",
         })
       } else {
@@ -1263,17 +1272,18 @@ Deno.serve(async (req) => {
           declined_at: new Date().toISOString(),
         }).catch(() => { /* decline persistence is best-effort */ })
         await logDecline(String(inv.id), inv.number || null, why.summary, res.response_code != null ? String(res.response_code) : null)
-        // ACH + WEB-entry-class not enabled on Run's side yet → park the
+        // ACH + entry class not enabled on Run's side yet → park the
         // tokenized bank account and let the pay screen promise an automatic
         // charge when Run flips the switch, instead of sending the client
         // back to re-enter details into a form that will fail again. This is
         // Run's single-transaction token — raw routing/account numbers never
         // reach us or this table.
-        if (isAch && isAchWebBlocked(res)) {
+        if (isAch && isAchEntryBlocked(res)) {
           try {
             const row = {
               account_token: String(body.account_token),
               amount: cents / 100,
+              account_type: body.account_type === "business" ? "business" : "personal",
               last_error: why.summary,
               last_attempt_at: new Date().toISOString(),
             }
@@ -1357,7 +1367,7 @@ Deno.serve(async (req) => {
       const settings = await getSettings()
       const mid = settings.run_ach_mid || ""
       if (!mid) return json({ error: "ACH MID isn't configured." }, 400)
-      const rows = await sbGet(`ach_pending_charges?status=eq.pending&select=id,invoice_id,account_token,attempts&order=created_at.asc&limit=25`)
+      const rows = await sbGet(`ach_pending_charges?status=eq.pending&select=id,invoice_id,account_token,account_type,attempts&order=created_at.asc&limit=25`)
       if (!rows?.length) return json({ ok: true, charged: 0, failed: 0, skipped: 0, still_blocked: false, results: [] })
       const { token, env } = await getAccessToken(settings)
       const results: any[] = []
@@ -1389,8 +1399,7 @@ Deno.serve(async (req) => {
           account_token: String(row.account_token),
           com_ind: "E",
           payment_description: `Invoice ${inv.number}`,
-          entry_class: "WEB",
-          ach_discretionary_data: "S", // single transaction (required for WEB)
+          entry_class: row.account_type === "business" ? "CCD" : "PPD",
           credit_or_debit: "debit",
         }
         let res
@@ -1434,10 +1443,10 @@ Deno.serve(async (req) => {
             declined_at: new Date().toISOString(),
           }).catch(() => { /* decline persistence is best-effort */ })
           await logDecline(String(inv.id), inv.number || null, why.summary, res.response_code != null ? String(res.response_code) : null)
-          // Still the WEB-block? Stay pending so staff can re-run once Run
-          // enables it — and stop the batch; every remaining row would decline
-          // identically.
-          const blocked = isAchWebBlocked(res)
+          // Still the entry-class block? Stay pending so staff can re-run once
+          // Run enables it — and stop the batch; every remaining row would
+          // decline identically.
+          const blocked = isAchEntryBlocked(res)
           await sbPatch(`ach_pending_charges?id=eq.${row.id}`, {
             attempts: Number(row.attempts || 0) + 1,
             last_error: why.summary,
