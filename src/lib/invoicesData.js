@@ -484,6 +484,25 @@ export async function deleteInvoice(id, number) {
 // Flag (or unflag) a line item as a mistake. While any line is flagged the
 // invoice is marked 'Credit or Refund needed'; unflagging every line clears
 // that if no credit has been issued yet.
+// Undo a "Credit or Refund needed" marking — turns out the flagged lines were
+// correct after all. Unflags every line and clears the invoice's credit status
+// (only valid while no credit has been issued).
+export async function clearInvoiceMistakes(invoice, byName) {
+  const { error } = await supabase
+    .from('invoice_line_items')
+    .update({ mistake: false, mistake_note: null })
+    .eq('invoice_id', invoice.id)
+    .eq('mistake', true)
+  if (error) throw error
+  await supabase.from('invoices').update({ credit_status: null }).eq('id', invoice.id)
+  logActivity({
+    type: 'invoice_updated',
+    summary: `Cleared the "Credit or Refund needed" marking on invoice ${invoice.number} — lines confirmed correct${byName ? ` — ${byName}` : ''}`,
+    entityType: 'invoice',
+    entityId: invoice.id,
+  })
+}
+
 export async function flagLineMistake(invoice, lineItemId, flagged, note, byName) {
   const { error } = await supabase
     .from('invoice_line_items')
