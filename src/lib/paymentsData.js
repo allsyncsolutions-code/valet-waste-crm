@@ -93,3 +93,8 @@ export const markInvoiceViewed = (invoiceId) =>
 // funding batches). from/to are YYYY-MM-DD (inclusive); omit both for all time.
 export const runReporting = (kind, from, to) =>
   call({ action: 'reporting', kind, from: from || null, to: to || null })
+
+// ---- ClientLoop (second processor) -------------------------------------------
+// Merchant-application state, read from the `status` payload's `clientloop`
+// blob and written here (staff-only server-side, read-merge-write).
+export const saveClientloopState = (patch) => call({ action: 'save_clientloop', clientloop: patch })

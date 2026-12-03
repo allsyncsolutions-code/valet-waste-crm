@@ -832,6 +832,12 @@ Deno.serve(async (req) => {
           webhook_secret: s.run_webhook_secret ? { set: true, masked: mask(s.run_webhook_secret) } : { set: false },
         },
         refresh_token_expires_at: s.run_refresh_token_expires_at || null,
+        // ClientLoop (second processor) merchant-application state — the
+        // apply wizard's persisted session/status. No secrets; the wizard
+        // data lives in ClientLoop's hosted flow.
+        clientloop: (s as Record<string, unknown>).clientloop && typeof (s as Record<string, unknown>).clientloop === "object"
+          ? (s as Record<string, unknown>).clientloop
+          : {},
         // Runner.js config for the staff "Take payment" form. The public key is
         // client-side by design (it's served to every portal pay page).
         runner: s.run_mid && s.run_public_key
@@ -963,6 +969,27 @@ Deno.serve(async (req) => {
       if (!Object.keys(patch).length) return json({ error: "Nothing to save — enter at least one value." }, 400)
       await sbPatch(`app_settings?id=eq.1`, patch)
       return json({ ok: true })
+    }
+
+    // ClientLoop merchant-application state (second processor, apply wizard).
+    // Read-merge-write against the clientloop JSONB blob; only whitelisted
+    // keys persist — the wizard's event detail must not dump arbitrary keys
+    // into settings. Staff-only; no secrets involved.
+    if (action === "save_clientloop") {
+      if (!(await isStaff(req))) return json({ error: "Staff only." }, 403)
+      const incoming = body.clientloop
+      if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
+        return json({ error: "A clientloop object is required." }, 400)
+      }
+      const cur = (await getSettings() as Record<string, unknown>).clientloop
+      const merged: Record<string, unknown> = (cur && typeof cur === "object" && !Array.isArray(cur)) ? { ...cur } : {}
+      for (const k of ["apply_session_id", "application_id", "application_status", "applied_at", "env"]) {
+        if ((incoming as Record<string, unknown>)[k] !== undefined) {
+          merged[k] = (incoming as Record<string, unknown>)[k] === null ? null : String((incoming as Record<string, unknown>)[k])
+        }
+      }
+      await sbPatch(`app_settings?id=eq.1`, { clientloop: merged })
+      return json({ ok: true, clientloop: merged })
     }
 
     if (action === "reveal_request") {
