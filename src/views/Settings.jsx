@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { MONO } from '../data.js'
 import { listTags, createTag, updateTag, deleteTag, tagUsageCounts, subscribeTags, TAG_COLORS } from '../lib/tagsData.js'
 import { loadSettings, saveDepot, geocodeAddress, subscribeSettings, saveSmsTemplates, saveRandyTone, saveNotifyOnComplete, saveInvoiceSettings, RANDY_TONES } from '../lib/settingsData.js'
 import { RichTextEditor, RichText } from '../components/RichText.jsx'
-import { paymentsStatus, savePaymentsCredentials, revealRequest, revealVerify } from '../lib/paymentsData.js'
+import { paymentsStatus, savePaymentsCredentials, revealRequest, revealVerify, saveClientloopState } from '../lib/paymentsData.js'
+import { loadClientloopApply, clientloopEnv, CLIENTLOOP_CONFIG_PROD, CLIENTLOOP_CONFIG_STAGE, CLIENTLOOP_THEME, CLIENTLOOP_ICON, setApplicantParam } from '../lib/clientloop.js'
 import { gmailStatus, gmailSaveCredentials, gmailStartConnect, gmailDisconnect, gmailTestSend } from '../lib/gmailData.js'
 import { agentMailStatus, agentMailSaveCredentials, agentMailStartConnect, agentMailDisconnect, agentMailPollNow, agentQuestionsRecent } from '../lib/agentMailData.js'
 import { platformBillingStatus, platformBillingCheckout, platformBillingPortal } from '../lib/platformBillingData.js'
@@ -50,6 +51,9 @@ export default function Settings({ app }) {
   // Key reveal flow: null = closed; {step:'email'|'code'} = modal open; revealed plaintext after verify.
   const [reveal, setReveal] = useState(null)
   const [revealed, setRevealed] = useState(null)
+  // ClientLoop merchant-application wizard (second processor, onboarding).
+  const [clApply, setClApply] = useState({ open: false, err: null, note: null })
+  const clHostRef = useRef(null)
   const [billing, setBilling] = useState({ loading: true, data: null, busy: false, err: null })
   const [sms, setSms] = useState(EMPTY_SMS)
   const [smsFlags, setSmsFlags] = useState({ rc_secret_set: false, rc_jwt_set: false, rc_webhook_token_set: false })
@@ -305,6 +309,61 @@ export default function Settings({ app }) {
       setReveal((r) => ({ ...r, busy: false, err: e2.message || String(e2) }))
     }
   }
+
+  // ---- ClientLoop apply wizard ------------------------------------------------
+  function closeClApply() {
+    setApplicantParam(null)
+    setClApply({ open: false, err: null, note: null })
+  }
+  function openClApply() {
+    setClApply({ open: true, err: null, note: null })
+    // Pre-fill the applicant email from the signed-in staff profile.
+    setApplicantParam((app.user && app.user.email) || null)
+  }
+  useEffect(() => {
+    if (!clApply.open || !clHostRef.current) return undefined
+    let el = null
+    let alive = true
+    ;(async () => {
+      try {
+        await loadClientloopApply()
+        if (!alive || !clHostRef.current) return
+        el = document.createElement('apply-session')
+        const st = (pay.data && pay.data.clientloop) || {}
+        const env = clientloopEnv()
+        // A saved draft session resumes it (session-id takes precedence over
+        // configuration-id per the docs).
+        if (st.apply_session_id && (!st.application_status || st.application_status === 'draft')) {
+          el.setAttribute('session-id', st.apply_session_id)
+        }
+        el.setAttribute('configuration-id', env === 'stage' ? CLIENTLOOP_CONFIG_STAGE : CLIENTLOOP_CONFIG_PROD)
+        if (env === 'stage') el.setAttribute('env', 'stage')
+        el.setAttribute('theme-tokens', CLIENTLOOP_THEME)
+        el.setAttribute('icon', CLIENTLOOP_ICON)
+        el.addEventListener('apply-code-sent', (e) => {
+          setClApply((s) => ({ ...s, note: `Verification code sent to ${(e.detail && e.detail.email) || 'your email'}.` }))
+        })
+        el.addEventListener('apply-code-verified', (e) => {
+          const d = e.detail || {}
+          if (d.id) saveClientloopState({ apply_session_id: d.id }).catch(() => {})
+        })
+        el.addEventListener('apply-completed', (e) => {
+          const d = e.detail || {}
+          saveClientloopState({
+            apply_session_id: d.sessionId || undefined,
+            application_id: d.applicationId || undefined,
+            application_status: d.applicationStatus || 'submitted',
+            applied_at: new Date().toISOString(),
+          }).then(() => refreshPay()).catch(() => {})
+        })
+        el.addEventListener('apply-exit', () => closeClApply())
+        clHostRef.current.appendChild(el)
+      } catch (e2) {
+        if (alive) setClApply((s) => ({ ...s, err: e2.message || String(e2) }))
+      }
+    })()
+    return () => { alive = false; if (el && el.parentNode) el.parentNode.removeChild(el) }
+  }, [clApply.open])
 
   async function refreshBilling() {
     try {
@@ -684,6 +743,59 @@ export default function Settings({ app }) {
           </div>
         )}
       </div>
+
+      {(() => {
+        const clState = (pay.data && pay.data.clientloop) || {}
+        const clStatus = clState.application_status || null
+        const pill = {
+          draft: { label: 'In progress', bg: '#fdf3e0', fg: '#8a6414', bd: '#ead9b8' },
+          submitted: { label: 'Submitted', bg: '#e8f0fa', fg: '#155e9c', bd: '#c8d9ee' },
+          approved: { label: 'Approved', bg: '#eef7f1', fg: '#1f7a4d', bd: '#cfe7da' },
+          declined: { label: 'Declined', bg: '#fdecea', fg: '#9a2c1e', bd: '#f3b7b0' },
+        }[clStatus] || { label: 'Not started', bg: '#f4f5f3', fg: '#7c8a82', bd: '#e6eae6' }
+        const clButton = !clStatus ? 'Get Started' : clStatus === 'draft' ? 'Continue application' : 'View application'
+        return (
+          <>
+            {/* payments (ClientLoop) — second processor, onboarding first */}
+            <div style={{ background: '#fff', border: '1px solid #e6eae6', borderRadius: 13, padding: '20px 22px', marginBottom: 16 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ width: 34, height: 34, flex: 'none', borderRadius: 9, background: '#e7f1eb', color: '#1f7a4d', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: MONO, fontSize: 16 }}>✦</div>
+                <div style={{ flex: 1, minWidth: 180 }}>
+                  <div style={{ fontWeight: 700, fontSize: 16 }}>Payments — ClientLoop</div>
+                  <div style={{ fontSize: 12.5, color: '#7c8a82', marginTop: 3 }}>3.5% + 30¢ cards · 1% ACH · approval typically under 10 minutes.</div>
+                </div>
+                <span style={{ background: pill.bg, color: pill.fg, border: `1px solid ${pill.bd}`, borderRadius: 999, padding: '4px 11px', fontSize: 12, fontWeight: 700 }}>{pill.label}</span>
+                <button onClick={openClApply} style={{ background: '#1f7a4d', color: '#fff', border: 'none', borderRadius: 9, padding: '9px 16px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>{clButton}</button>
+              </div>
+              <div style={{ fontSize: 12, color: '#7c8a82', marginTop: 10, lineHeight: 1.55 }}>
+                Dual pricing, card processing, ACH, and customer financing — the merchant application runs right here, hosted by ClientLoop.
+                {clStatus === 'approved' && <span style={{ color: '#1f7a4d', fontWeight: 600 }}> Approved — taking card payments through ClientLoop can be switched on.</span>}
+                {clStatus === 'declined' && <span style={{ color: '#9a2c1e', fontWeight: 600 }}> Declined — reach out to ClientLoop support.</span>}
+                {' '}Run Payments stays connected — the per-invoice processor choice comes once ClientLoop is approved.
+              </div>
+            </div>
+
+            {/* ClientLoop apply wizard (hosted web component) */}
+            {clApply.open && (
+              <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 120, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: isMobile ? 0 : 24 }} onClick={closeClApply}>
+                <div onClick={(e) => e.stopPropagation()} style={{ background: '#fff', borderRadius: isMobile ? 0 : 14, width: '100%', maxWidth: 580, height: isMobile ? '100%' : '85vh', maxHeight: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 16px', borderBottom: '1px solid #e6eae6' }}>
+                    <div style={{ flex: 1, fontWeight: 700, fontSize: 15 }}>ClientLoop — merchant application</div>
+                    <button onClick={closeClApply} style={{ background: '#fff', border: '1px solid #dde2dd', color: '#5d6b63', borderRadius: 9, padding: '7px 12px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>✕ Close</button>
+                  </div>
+                  {clApply.err && <div style={{ background: '#fdecea', border: '1px solid #f3b7b0', color: '#9a2c1e', padding: '9px 16px', fontSize: 12.5 }}>{clApply.err}</div>}
+                  {clApply.note && <div style={{ background: '#e8f0fa', border: '1px solid #c8d9ee', color: '#155e9c', padding: '9px 16px', fontSize: 12.5 }}>{clApply.note}</div>}
+                  {/* the <apply-session> web component mounts into this visible host */}
+                  <div ref={clHostRef} style={{ flex: 1, overflowY: 'auto', padding: 16 }} />
+                  <div style={{ fontSize: 11.5, color: '#9aa69e', padding: '10px 16px', borderTop: '1px solid #eef1ee' }}>
+                    If the form shows "Failed to fetch", ClientLoop hasn't allow-listed this domain yet — the integration is fine, their gate just isn't open for it. Open it from app.allsynccrm.com in the meantime.
+                  </div>
+                </div>
+              </div>
+            )}
+          </>
+        )
+      })()}
 
       {/* email — Gmail (reply to client requests) */}
       <div style={{ background: '#fff', border: '1px solid #e6eae6', borderRadius: 13, padding: '20px 22px', marginBottom: 16 }}>

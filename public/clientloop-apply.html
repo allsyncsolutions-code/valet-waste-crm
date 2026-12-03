@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>ClientLoop — Merchant Application | Valet Waste</title>
+  <!-- ClientLoop apply wizard. This page exists so the MOBILE app (React
+       Native) can open the wizard in a WebView — RN can't mount web
+       components. Same origin as the CRM, so ClientLoop's CORS allow-list
+       covers both. Theme/config constants mirror src/lib/clientloop.js —
+       keep them in sync. -->
+  <script type="module" src="https://js.clientloop.com/apply.iife.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #ffffff; }
+    body { font-family: 'IBM Plex Sans', system-ui, sans-serif; -webkit-font-smoothing: antialiased; color: #1a2420; }
+    #app { padding: 16px; max-width: 560px; margin: 0 auto; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+    var CONFIG_PROD = '3M4QZSCKJpTAQ7PpiUEyCt88mxN'
+    var CONFIG_STAGE = '3M4T4femqFX8BxDpSSZLN8wG93z'
+    var THEME = {
+      'color-scheme': 'light',
+      '--color-primary': '#1f7a4d',
+      '--color-primary-content': '#ffffff',
+      '--color-secondary': '#155e9c',
+      '--color-secondary-content': '#ffffff',
+      '--color-accent': '#c08a2e',
+      '--color-accent-content': '#ffffff',
+      '--color-neutral': '#1a2420',
+      '--color-neutral-content': '#ffffff',
+      '--color-base-100': '#ffffff',
+      '--color-base-200': '#f7f9f7',
+      '--color-base-300': '#e6eae6',
+      '--color-base-content': '#1a2420',
+      '--color-info': '#155e9c',
+      '--color-info-content': '#ffffff',
+      '--color-success': '#1f7a4d',
+      '--color-success-content': '#ffffff',
+      '--color-warning': '#c08a2e',
+      '--color-warning-content': '#1a2420',
+      '--color-error': '#c0492f',
+      '--color-error-content': '#ffffff',
+      '--radius-box': '0.75rem',
+      '--radius-field': '0.5rem'
+    }
+    var ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1f7a4d"/><path d="M20 25h24l-2.6 19a5 5 0 0 1-5 4.4H27.6a5 5 0 0 1-5-4.4L20 25z" fill="#ffffff"/><path d="M26 25l1.8-7h8.4l1.8 7" stroke="#ffffff" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+
+    function post(type, detail) {
+      if (window.ReactNativeWebView) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ type: type, detail: detail || {} }))
+      }
+    }
+
+    var params = new URLSearchParams(location.search)
+    var env = params.get('env') === 'stage' ? 'stage' : 'production'
+    var el = document.createElement('apply-session')
+    var sessionId = params.get('session')
+    if (sessionId) el.setAttribute('session-id', sessionId) // resumes a draft
+    el.setAttribute('configuration-id', env === 'stage' ? CONFIG_STAGE : CONFIG_PROD)
+    if (env === 'stage') el.setAttribute('env', 'stage')
+    el.setAttribute('theme-tokens', JSON.stringify(THEME))
+    el.setAttribute('icon', ICON)
+    el.addEventListener('apply-code-sent', function (e) { post('apply-code-sent', e.detail) })
+    el.addEventListener('apply-code-verified', function (e) { post('apply-code-verified', e.detail) })
+    el.addEventListener('apply-completed', function (e) { post('apply-completed', e.detail) })
+    el.addEventListener('apply-exit', function (e) { post('apply-exit', e.detail) })
+    document.getElementById('app').appendChild(el)
+    // ?applicant=<email> is read by the hosted wizard from the page URL.
+    post('ready', {})
+  </script>
+</body>
+</html>
