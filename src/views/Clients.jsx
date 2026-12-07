@@ -9,6 +9,7 @@ import { listTags, findOrCreateTag, subscribeTags } from '../lib/tagsData.js'
 import { paymentsStatus, invoicePaymentUrl, listPendingAch } from '../lib/paymentsData.js'
 import { createInvoice, loadInvoicesForCustomerSmart } from '../lib/invoicesData.js'
 import { uploadPropertyPhoto, updatePropertyPhoto, deletePropertyPhoto } from '../lib/propertyPhotosData.js'
+import { loadCustomerFiles, uploadCustomerFile, deleteCustomerFile, customerFileUrl } from '../lib/customerFilesData.js'
 
 // Today as a LOCAL (browser/ET) date — toISOString() would hand back the UTC
 // date, which is tomorrow's date late in the evening Eastern time.
@@ -110,6 +111,8 @@ export default function Clients({ app }) {
   const [notes, setNotes] = useState([])
   const [noteInput, setNoteInput] = useState('')
   const [noteBusy, setNoteBusy] = useState(false)
+  const [custFiles, setCustFiles] = useState([]) // customer_files rows (photos/docs)
+  const [filesBusy, setFilesBusy] = useState(false)
   const [billingFilter, setBillingFilter] = useState('all') // all | subscription | one_time
   const [lineFilter, setLineFilter] = useState('all') // all | waste | junk — one customer base, tagged by line (owner ask 2026-11-21)
   const [focusPropId, setFocusPropId] = useState(null) // property briefly highlighted when jumped to from Routes/Field
@@ -201,6 +204,39 @@ export default function Clients({ app }) {
     loadClientNotes(selId).then((r) => { if (alive) setNotes(r) }).catch(() => { if (alive) setNotes([]) })
     return () => { alive = false }
   }, [selId])
+
+  // Customer files — photos/docs attached from the field app or here.
+  useEffect(() => {
+    if (!selId) { setCustFiles([]); return }
+    let alive = true
+    loadCustomerFiles(selId).then((r) => { if (alive) setCustFiles(r) }).catch(() => { if (alive) setCustFiles([]) })
+    return () => { alive = false }
+  }, [selId])
+
+  async function onUploadFiles(e) {
+    const list = Array.from(e.target.files || [])
+    e.target.value = ''
+    if (!list.length || !selId) return
+    setFilesBusy(true)
+    try {
+      for (const f of list) await uploadCustomerFile(selId, f)
+      setCustFiles(await loadCustomerFiles(selId).catch(() => []))
+    } catch (err) {
+      window.alert(`Upload failed: ${err.message || err}`)
+    }
+    setFilesBusy(false)
+  }
+  async function onDeleteFile(row) {
+    if (!window.confirm(`Delete ${row.name || 'this file'}?`)) return
+    setFilesBusy(true)
+    try {
+      await deleteCustomerFile(row)
+      setCustFiles((cur) => cur.filter((x) => x.id !== row.id))
+    } catch (err) {
+      window.alert(`Delete failed: ${err.message || err}`)
+    }
+    setFilesBusy(false)
+  }
 
   // This client's invoices — the record panel card. Their own invoices plus
   // any stranded on duplicate client rows (matched by email / phone / service
@@ -953,6 +989,37 @@ export default function Clients({ app }) {
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+
+            <div style={{ background: '#fff', border: '1px solid #e6eae6', borderRadius: 13, padding: '18px 20px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'space-between', marginBottom: 12 }}>
+                <div style={{ fontWeight: 700, fontSize: 14 }}>Files {custFiles.length ? <span style={{ color: '#7c8a82', fontWeight: 500, fontSize: 12.5 }}>· {custFiles.length}</span> : null}</div>
+                <label style={{ flex: 'none', background: '#1f7a4d', color: '#fff', borderRadius: 8, padding: '7px 12px', fontSize: 12.5, fontWeight: 600, cursor: filesBusy ? 'wait' : 'pointer', opacity: filesBusy ? 0.6 : 1 }}>
+                  {filesBusy ? 'Uploading…' : '+ Upload'}
+                  <input type="file" multiple accept="image/*,application/pdf" onChange={onUploadFiles} disabled={filesBusy} style={{ display: 'none' }} />
+                </label>
+              </div>
+              {!custFiles.length ? (
+                <div style={{ fontSize: 12.5, color: '#9aa69e' }}>No files yet — field staff can add photos from the client file in the app, or upload here.</div>
+              ) : (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                  {custFiles.map((f) => {
+                    const url = customerFileUrl(f.path)
+                    const isImg = (f.mime || '').startsWith('image/')
+                    return (
+                      <div key={f.id} style={{ width: 108, position: 'relative' }}>
+                        {isImg ? (
+                          <img src={url} alt={f.name || 'file'} onClick={() => window.open(url, '_blank')} style={{ width: 108, height: 108, objectFit: 'cover', borderRadius: 9, border: '1px solid #e6eae6', cursor: 'pointer' }} />
+                        ) : (
+                          <div onClick={() => window.open(url, '_blank')} style={{ width: 108, height: 108, borderRadius: 9, border: '1px solid #e6eae6', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, color: '#5d6b63', padding: 8, textAlign: 'center', overflowWrap: 'anywhere' }}>{f.name || f.path.split('/').pop()}</div>
+                        )}
+                        <button onClick={() => onDeleteFile(f)} disabled={filesBusy} title="Delete file" style={{ position: 'absolute', top: 3, right: 3, background: 'rgba(21,32,27,.75)', color: '#fff', border: 'none', borderRadius: 6, fontSize: 10, fontWeight: 700, cursor: 'pointer', padding: '2px 6px' }}>✕</button>
+                        <div style={{ fontSize: 10, color: '#9aa69e', marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={f.name || ''}>{f.name || '—'}</div>
+                      </div>
+                    )
+                  })}
                 </div>
               )}
             </div>
