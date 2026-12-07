@@ -151,7 +151,7 @@ async function draftStopLine(stopId: string, byName?: string | null) {
     description = (stop.job_description || "").trim() || (prop.service || stop.service || "One-off pickup")
     price = Number(stop.job_price != null ? stop.job_price : prop.price)
     if (!(price > 0)) {
-      return { ok: false, error: "no_price", detail: "This one-time stop has no price set — add one in Plan Routes." }
+      return { ok: false, error: "no_price", detail: "This one-time stop has no price set — add one in Plan Routes, or bill it straight from the client's file (+ Invoice)." }
     }
   } else {
     const serviceDate = String(stop.routes?.service_date || new Date().toISOString().slice(0, 10))
@@ -166,7 +166,7 @@ async function draftStopLine(stopId: string, byName?: string | null) {
     if (isFifthWeek) description += " — 5th pickup week of the month: free with your monthly plan"
     price = isFifthWeek ? 0 : Number(prop.price)
     if (!isFifthWeek && !(price > 0)) {
-      return { ok: false, error: "no_price", detail: "This property has no per-pickup price set." }
+      return { ok: false, error: "no_price", detail: "This property has no per-pickup price set — add one in Edit client → service address." }
     }
   }
 
