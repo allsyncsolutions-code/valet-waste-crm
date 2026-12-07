@@ -14,6 +14,7 @@ const TYPE_META = {
   invoice_paid: { glyph: '✓', color: '#1f7a4d', bg: '#e7f1eb' },
   invoice_deleted: { glyph: '×', color: '#c0492f', bg: '#fdecea' },
   stop_added: { glyph: '◔', color: '#155e9c', bg: '#e7f0f9' },
+  photo_upload_failed: { glyph: '⚠', color: '#c0492f', bg: '#fdecea' },
 }
 const fallback = { glyph: '•', color: '#7c8a82', bg: '#eef0ed' }
 
