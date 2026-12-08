@@ -326,6 +326,21 @@ async function runCharge(env: string, token: string, body: ChargeBody) {
   return d
 }
 
+// Void or refund a settled transaction. Omitting `amount` voids the whole
+// ticket; passing it (cents) requests a partial refund. Same endpoint for
+// both — the gateway decides void vs refund by settlement state.
+// https://docs.runpayments.io/reference/payments-api/void-or-refund-transaction
+async function runVoidOrRefund(env: string, token: string, body: { trans_id: string; mid: string; user_identifier?: string; amount?: number }) {
+  const r = await fetch(`${runHost(env)}/api/v1/void-or-refund`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  })
+  const d = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(d?.message || d?.error_description || d?.resp_text || `Run void/refund failed: ${r.status}`)
+  return d
+}
+
 // Vault a tokenized card without charging ($0 auth). Used when the customer
 // checks "save for autopay" during a one-time invoice payment.
 async function runVaultCreate(env: string, token: string, body: Record<string, unknown>) {
@@ -668,15 +683,23 @@ async function sendInvoiceEmail(to: string, subject: string, html: string, text:
 
 // ---- staff auth for save_credentials -----------------------------------------
 async function isStaff(req: Request): Promise<boolean> {
+  return (await staffProfile(req)).staff
+}
+
+// Same auth path as isStaff, but also returns the caller's display name —
+// used for the `user_identifier` on refunds (their audit trail) and activity
+// actor attribution.
+async function staffProfile(req: Request): Promise<{ staff: boolean; name: string | null; uid: string | null }> {
   const t = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "")
-  if (!t) return false
-  if (t === SERVICE_KEY) return true
+  if (!t) return { staff: false, name: null, uid: null }
+  if (t === SERVICE_KEY) return { staff: true, name: "System", uid: null }
   const ures = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${t}` } })
-  if (!ures.ok) return false
+  if (!ures.ok) return { staff: false, name: null, uid: null }
   const uid = (await ures.json())?.id
-  if (!uid) return false
-  const prof = await sbGet(`profiles?id=eq.${uid}&select=role`)
-  return ["admin", "staff"].includes(prof?.[0]?.role)
+  if (!uid) return { staff: false, name: null, uid: null }
+  const prof = await sbGet(`profiles?id=eq.${uid}&select=role,full_name,email`)
+  const p = prof?.[0] || {}
+  return { staff: ["admin", "staff"].includes(p.role), name: p.full_name || p.email || null, uid }
 }
 
 // ---- shared invoice-send helpers ----------------------------------------------
@@ -1620,6 +1643,93 @@ Deno.serve(async (req) => {
         }
       }
       return json({ ok: true, charged, failed, skipped, still_blocked: stillBlocked, results })
+    }
+
+    // Refund (or void, if not yet settled) a Run-settled invoice. Staff-only.
+    // amount is optional dollars: omit → full void of the entire ticket;
+    // provide → partial refund of that many cents. Audit lands on the invoice
+    // (refund_* columns, mig 0087) + activity_log; the payments webhook texts
+    // the team when Run emits the matching transaction.refund event.
+    if (action === "refund_charge") {
+      const caller = await staffProfile(req)
+      if (!caller.staff) return json({ error: "Staff only." }, 403)
+      const { invoice_id, amount, reason } = body
+      if (!invoice_id) return json({ error: "Missing invoice_id." }, 400)
+      const inv = (await sbGet(`invoices?id=eq.${enc(String(invoice_id))}&select=id,number,total,status,customer_id,run_trans_id,surcharge_amount,refund_cents`))[0]
+      if (!inv) return json({ error: "Invoice not found." }, 400)
+      if (!inv.run_trans_id) return json({ error: "No Run transaction on file for this invoice — it was likely paid another way (check/cash). Refund it outside the card system." }, 400)
+      if (inv.status !== "paid") return json({ error: `Invoice is '${inv.status}' — only paid invoices can be refunded.` }, 400)
+      const chargedCents = Math.round(Number(inv.total || 0) * 100) + Math.round(Number(inv.surcharge_amount || 0) * 100)
+      const alreadyRefunded = Number(inv.refund_cents || 0)
+      if (alreadyRefunded >= chargedCents) return json({ error: "This invoice has already been fully refunded." }, 400)
+
+      let refundCents: number | null = null
+      if (amount != null && String(amount).trim() !== "") {
+        refundCents = Math.round(Number(amount) * 100)
+        if (!isFinite(refundCents) || refundCents <= 0) return json({ error: "Refund amount must be more than $0." }, 400)
+        if (refundCents > chargedCents - alreadyRefunded) {
+          return json({ error: `Refund exceeds the remaining chargeable amount ($${((chargedCents - alreadyRefunded) / 100).toFixed(2)} incl. surcharge).` }, 400)
+        }
+      }
+
+      const settings = await getSettings()
+      const { token, mid, env } = await getAccessToken(settings)
+      const voidBody: Record<string, unknown> = {
+        trans_id: String(inv.run_trans_id),
+        mid,
+        user_identifier: caller.name || "Staff",
+      }
+      if (refundCents != null) voidBody.amount = refundCents
+
+      let res
+      try {
+        res = await runVoidOrRefund(env, token, voidBody)
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        if (/\b401\b/.test(msg)) {
+          const fresh = await getAccessToken({ ...settings, run_api_key_expires_at: null })
+          res = await runVoidOrRefund(fresh.env, fresh.token, voidBody)
+        } else {
+          throw e
+        }
+      }
+
+      if (res.result !== "A") {
+        const summary = res.resp_text || res.message || `Run declined the refund (code ${res.resp_code ?? "?"})`
+        try {
+          await sbPost("activity_log", {
+            type: "refund_declined",
+            actor: caller.name || "Staff",
+            summary: `Refund declined on ${inv.number || "invoice"} — ${summary}`,
+            entity_type: "invoice",
+            entity_id: inv.id,
+            meta: { trans_id: inv.run_trans_id, resp_code: res.resp_code ?? null },
+          })
+        } catch (_e) { /* logging is best-effort */ }
+        return json({ ok: false, declined: true, resp_text: summary })
+      }
+
+      const appliedCents = refundCents ?? (Number(res.amount) || chargedCents)
+      const newTotalRefunded = alreadyRefunded + appliedCents
+      const isFull = newTotalRefunded >= chargedCents
+      await sbPatch(`invoices?id=eq.${inv.id}`, {
+        refund_cents: newTotalRefunded,
+        refund_reason: (reason || "").trim() || null,
+        refund_at: new Date().toISOString(),
+        refund_by: caller.name || "Staff",
+        refund_trans_id: String(res.trans_id || inv.run_trans_id),
+      })
+      try {
+        await sbPost("activity_log", {
+          type: "refund_issued",
+          actor: caller.name || "Staff",
+          summary: `${isFull ? "Full refund" : "Partial refund"} of $${(appliedCents / 100).toFixed(2)} on ${inv.number || "invoice"}${reason ? ` — ${String(reason).slice(0, 140)}` : ""}`,
+          entity_type: "invoice",
+          entity_id: inv.id,
+          meta: { trans_id: res.trans_id || inv.run_trans_id, cents: appliedCents, full: isFull },
+        })
+      } catch (_e) { /* logging is best-effort */ }
+      return json({ ok: true, refunded_cents: appliedCents, full: isFull, resp_text: res.resp_text || null })
     }
 
     return json({ error: "Unknown action." }, 400)

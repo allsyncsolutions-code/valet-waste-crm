@@ -211,9 +211,28 @@ Deno.serve(async (req) => {
       await textAdmins(`⚠️ Payment DECLINED for ${label} — ${declineSummary(p)} — Trashy Randy`)
     } else if ((type === "transaction.refund" || type === "transaction.partialrefund") && invoiceId) {
       // A full refund reopens the invoice; partial refunds leave it paid.
-      if (type === "transaction.refund") {
-        await sbPatch(`invoices?id=eq.${invoiceId}`, { status: "sent", paid_at: null })
-      }
+      // Record the audit columns too, so a refund issued from Run's dashboard
+      // still shows up on our invoice (read-modify-write, best-effort).
+      try {
+        const inv = (await sbGet(`invoices?id=eq.${invoiceId}&select=total,surcharge_amount,refund_cents`))[0] || {}
+        const chargedCents = Math.round(Number(inv.total || 0) * 100) + Math.round(Number(inv.surcharge_amount || 0) * 100)
+        const eventCents = Math.round(Number(p.amount ?? p.ticket_amount ?? 0) * 100)
+        if (type === "transaction.refund") {
+          await sbPatch(`invoices?id=eq.${invoiceId}`, {
+            status: "sent",
+            paid_at: null,
+            refund_cents: eventCents > 0 ? eventCents : chargedCents,
+            refund_at: new Date().toISOString(),
+            refund_by: "Run dashboard",
+          })
+        } else if (eventCents > 0) {
+          await sbPatch(`invoices?id=eq.${invoiceId}`, {
+            refund_cents: Number(inv.refund_cents || 0) + eventCents,
+            refund_at: new Date().toISOString(),
+            refund_by: "Run dashboard",
+          })
+        }
+      } catch (_e) { /* columns may not exist yet — text below still goes out */ }
       const label = await invoiceLabel(String(invoiceId))
       await textAdmins(`↩️ ${type === "transaction.refund" ? "REFUND" : "PARTIAL REFUND"} issued for ${label} — invoice ${type === "transaction.refund" ? "reopened" : "stays paid"} — Trashy Randy`)
     }

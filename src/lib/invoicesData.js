@@ -177,6 +177,12 @@ function mapInvoice(row) {
     reviewNote: row.review_note || '',
     reviewMarkedBy: row.review_marked_by || '',
     reviewMarkedAt: row.review_marked_at || null,
+    // Refund audit (mig 0087) — refund_charge action in the payments fn.
+    refundCents: row.refund_cents || 0,
+    refundReason: row.refund_reason || '',
+    refundAt: row.refund_at || null,
+    refundBy: row.refund_by || '',
+    refundTransId: row.refund_trans_id || '',
     items,
   }
 }
