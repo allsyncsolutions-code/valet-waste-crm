@@ -3,7 +3,7 @@ import { MONO } from '../data.js'
 import { hasSupabase } from '../lib/supabaseClient.js'
 import { loadCustomers, createClient } from '../lib/customersData.js'
 import { supabase } from '../lib/supabaseClient.js'
-import { paymentsStatus, chargeInvoice, scheduleInvoiceSend, listScheduledSends, cancelScheduledSend } from '../lib/paymentsData.js'
+import { paymentsStatus, chargeInvoice, scheduleInvoiceSend, listScheduledSends, cancelScheduledSend, refundCharge } from '../lib/paymentsData.js'
 import { loadSettings } from '../lib/settingsData.js'
 import { loadRunner, tokenizeCard, tokenizeError } from '../lib/runnerJs.js'
 import { RichText, RichTextEditor } from '../components/RichText.jsx'
@@ -389,6 +389,29 @@ export default function Invoices({ app }) {
     }
   }
   const onEditBillTo = () => setBillToOpen(true)
+
+  // Refunds: void/refund a Run-settled invoice (full void, or partial amount).
+  // The processor does NOT return Valet Waste's processing fee on refunds —
+  // the modal says so before anyone confirms.
+  const [refundOpen, setRefundOpen] = useState(false)
+  const [refundAmount, setRefundAmount] = useState('')
+  const [refundReason, setRefundReason] = useState('')
+  const [refundErr, setRefundErr] = useState(null)
+  const openRefund = () => { setRefundAmount(''); setRefundReason(''); setRefundErr(null); setRefundOpen(true) }
+  async function submitRefund() {
+    setBusy(true)
+    setRefundErr(null)
+    try {
+      const r = await refundCharge(cur.id, { amount: refundAmount.trim() === '' ? null : refundAmount.trim(), reason: refundReason.trim() })
+      setRefundOpen(false)
+      setNotice(`${r.full ? 'Full refund' : 'Partial refund'} of $${(r.refunded_cents / 100).toFixed(2)} submitted for ${cur.number} — Run confirms in a moment, and the customer gets their money back in a few business days.`)
+      await refresh()
+    } catch (e) {
+      setRefundErr(e.message || String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
   const onSendSms = () => action(async () => { await textInvoice(cur) })
   const onSendEmail = () => action(async () => { await emailInvoice(cur) })
   const onSendBoth = () => action(async () => {
@@ -774,6 +797,9 @@ export default function Invoices({ app }) {
                   {inv.needsReview && (
                     <span title={`Flagged incorrect — needs review${inv.reviewNote ? `: ${inv.reviewNote}` : ''}`} style={{ fontFamily: MONO, fontSize: 9.5, color: '#9a2c1e', background: '#fdecea', padding: '1px 6px', borderRadius: 5, marginLeft: 4 }}>🚩 Review</span>
                   )}
+                  {(inv.refundCents || 0) > 0 && (
+                    <span title={`Refunded $${(inv.refundCents / 100).toFixed(2)}${inv.refundReason ? ` — ${inv.refundReason}` : ''}`} style={{ fontFamily: MONO, fontSize: 9.5, color: '#9a2c1e', background: '#fdecea', padding: '1px 6px', borderRadius: 5, marginLeft: 4 }}>↩ Refunded</span>
+                  )}
                 </div>
               </div>
             )
@@ -787,13 +813,42 @@ export default function Invoices({ app }) {
               Select an invoice, or create a new one.
             </div>
           )}
-          {cur && <InvoiceDetail inv={cur} settings={settings} paymentsOk={paymentsOk} busy={busy} onEdit={() => openEdit(cur)} onMarkPaid={onMarkPaid} onSendSms={onSendSms} onSendEmail={onSendEmail} onSendBoth={onSendBoth} onSchedule={openSchedule} pendingSends={pendingSends} onCancelSend={onCancelSend} onDelete={onDelete} onArchive={onArchive} onTakePayment={payCfg ? () => setTakePay(true) : null} onAddPhotos={() => setPhotosOpen(true)} onEditBillTo={onEditBillTo} onMerge={openMerge} onDownloadPdf={onDownloadPdf} onFlagMistake={onFlagMistake} onMarkCredit={onMarkCredit} onUndoCredit={onUndoCredit} onToggleReview={onToggleReview} onApplyCredit={openCredit > 0 ? onApplyCredit : null} openCredit={openCredit} refInv={refInv} onOpenRef={refInv && refInv.id ? () => setSelId(refInv.id) : null} />}
+          {cur && <InvoiceDetail inv={cur} settings={settings} paymentsOk={paymentsOk} busy={busy} onEdit={() => openEdit(cur)} onMarkPaid={onMarkPaid} onSendSms={onSendSms} onSendEmail={onSendEmail} onSendBoth={onSendBoth} onSchedule={openSchedule} pendingSends={pendingSends} onCancelSend={onCancelSend} onDelete={onDelete} onArchive={onArchive} onTakePayment={payCfg ? () => setTakePay(true) : null} onRefund={cur.status === 'paid' && cur.runTransId ? openRefund : null} onAddPhotos={() => setPhotosOpen(true)} onEditBillTo={onEditBillTo} onMerge={openMerge} onDownloadPdf={onDownloadPdf} onFlagMistake={onFlagMistake} onMarkCredit={onMarkCredit} onUndoCredit={onUndoCredit} onToggleReview={onToggleReview} onApplyCredit={openCredit > 0 ? onApplyCredit : null} openCredit={openCredit} refInv={refInv} onOpenRef={refInv && refInv.id ? () => setSelId(refInv.id) : null} />}
         </div>
       </div>
 
       {takePay && cur && (
         <TakePaymentModal inv={cur} cfg={payCfg} onClose={() => setTakePay(false)} onPaid={() => refresh().catch(() => {})} />
       )}
+
+      {refundOpen && cur && (() => {
+        const chargedCents = Math.round(cur.total * 100) + Math.round((cur.surchargeAmount || 0) * 100)
+        const remainingCents = chargedCents - (cur.refundCents || 0)
+        const full = refundAmount.trim() === ''
+        const amt = full ? remainingCents : Math.round(Number(refundAmount) * 100)
+        return (
+          <div onClick={() => !busy && setRefundOpen(false)} style={overlay}>
+            <div onClick={(e) => e.stopPropagation()} style={{ ...modal, width: 440 }}>
+              <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 4 }}>↩ Refund {cur.number}</div>
+              <div style={{ fontSize: 12, color: '#7c8a82', marginBottom: 14 }}>{cur.customerName} · charged ${(chargedCents / 100).toFixed(2)} (incl. ${((cur.surchargeAmount || 0)).toFixed(2)} card surcharge){cur.refundCents ? ` · already refunded $${(cur.refundCents / 100).toFixed(2)}` : ''}</div>
+              {!!refundErr && <div style={{ background: '#fdecea', border: '1px solid #f3b7b0', borderRadius: 8, padding: '8px 10px', fontSize: 12, color: '#9a2c1e', marginBottom: 10 }}>{refundErr}</div>}
+              <label style={{ fontSize: 12, color: '#5d6b63', display: 'block', marginBottom: 4 }}>Amount (dollars — leave blank to refund everything remaining)</label>
+              <input value={refundAmount} onChange={(e) => setRefundAmount(e.target.value)} placeholder={`${(remainingCents / 100).toFixed(2)}`} inputMode="decimal" style={{ ...inp, width: '100%', marginBottom: 10 }} />
+              <label style={{ fontSize: 12, color: '#5d6b63', display: 'block', marginBottom: 4 }}>Reason (shows in the audit log)</label>
+              <input value={refundReason} onChange={(e) => setRefundReason(e.target.value)} placeholder="e.g. double-charged in Dec 1 batch" style={{ ...inp, width: '100%', marginBottom: 10 }} />
+              <div style={{ background: '#fdf3ec', border: '1px solid #ecc89a', borderRadius: 8, padding: '8px 10px', fontSize: 11.5, color: '#8a6320', marginBottom: 12 }}>
+                ⚠ The card processing fee Valet Waste paid on this charge is <b>not</b> returned by the processor — on any refund, that cost stays with Valet Waste. The customer receives their portion back in a few business days.
+              </div>
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                <button type="button" onClick={() => setRefundOpen(false)} disabled={busy} style={{ background: '#fff', border: '1px solid #dde2dd', borderRadius: 9, padding: '9px 14px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+                <button type="button" onClick={submitRefund} disabled={busy || (!full && (!isFinite(amt) || amt <= 0 || amt > remainingCents))} style={{ background: '#c0492f', color: '#fff', border: 'none', borderRadius: 9, padding: '9px 16px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy || (!full && (!isFinite(amt) || amt <= 0 || amt > remainingCents)) ? 0.6 : 1 }}>
+                  {busy ? 'Sending…' : full ? `Refund $${(remainingCents / 100).toFixed(2)}` : `Refund $${(isFinite(amt) && amt > 0 ? amt / 100 : 0).toFixed(2)}`}
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
 
       {photosOpen && cur && (
         <AddPhotosModal invoice={cur} onClose={() => setPhotosOpen(false)} onDone={() => refresh().catch(() => {})} />
@@ -1108,7 +1163,7 @@ function useStopNoteMap(stopIds) {
   return byStop
 }
 
-function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, onSendSms, onSendEmail, onSendBoth, onSchedule, pendingSends, onCancelSend, onDelete, onArchive, onTakePayment, onAddPhotos, onEditBillTo, onMerge, onDownloadPdf, onFlagMistake, onMarkCredit, onUndoCredit, onToggleReview, onApplyCredit, openCredit, refInv, onOpenRef }) {
+function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, onSendSms, onSendEmail, onSendBoth, onSchedule, pendingSends, onCancelSend, onDelete, onArchive, onTakePayment, onRefund, onAddPhotos, onEditBillTo, onMerge, onDownloadPdf, onFlagMistake, onMarkCredit, onUndoCredit, onToggleReview, onApplyCredit, openCredit, refInv, onOpenRef }) {
   const meta = STATUS_META[inv.status] || STATUS_META.draft
   const company = settings || {}
   const contactBits = [company.company_phone, company.company_email, company.company_address].filter(Boolean)
@@ -1314,6 +1369,16 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
           </div>
         )}
 
+        {/* refund audit (mig 0087) — full or partial refunds issued via Run */}
+        {(inv.refundCents || 0) > 0 && (
+          <div className="print-hide" style={{ marginTop: 10, background: '#fdecea', border: '1px solid #f3b7b0', borderRadius: 9, padding: '8px 12px', fontSize: 12, color: '#9a2c1e' }}>
+            <b>↩ Refunded ${(inv.refundCents / 100).toFixed(2)}</b>
+            {inv.refundAt ? ` on ${new Date(inv.refundAt).toLocaleDateString()}` : ''}{inv.refundBy ? ` by ${inv.refundBy}` : ''}
+            {(Math.round(inv.total * 100) + Math.round((inv.surchargeAmount || 0) * 100)) > inv.refundCents ? ' (partial)' : ' (full — invoice reopens when Run confirms)'}
+            {inv.refundReason ? <div style={{ marginTop: 2 }}>{inv.refundReason}</div> : null}
+          </div>
+        )}
+
         {/* archived: voided but kept as history */}
         {inv.archivedAt && (
           <div className="print-hide" style={{ marginTop: 10, background: '#fbf6e7', border: '1px solid #e8d79a', borderRadius: 9, padding: '8px 12px', fontSize: 12, color: '#6d5711' }}>
@@ -1459,6 +1524,9 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
             <button onClick={onMarkCredit} disabled={busy} title="Issue a credit for the flagged lines — it appears on the customer's portal and is applied to their next invoice" style={{ background: '#fff', border: '1px solid #ecc89a', color: '#8a6320', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🧾 Mark as credit</button>
             <button onClick={onUndoCredit} disabled={busy} title="The flagged lines were actually correct — clear the marking" style={{ background: '#fff', border: '1px solid #dde2dd', color: '#5d6b63', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>↩ Undo</button>
           </>
+        )}
+        {inv.status === 'paid' && onRefund && (inv.refundCents || 0) < Math.round(inv.total * 100) + Math.round((inv.surchargeAmount || 0) * 100) && (
+          <button onClick={onRefund} disabled={busy} title="Void or refund this card charge through Run — full amount, or a partial amount. The processing fee Valet Waste paid is not returned." style={{ background: '#fff', border: '1px solid #f0c9c2', color: '#c0492f', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>↩ Refund</button>
         )}
         {inv.status === 'draft' && onApplyCredit && (
           <button onClick={onApplyCredit} disabled={busy} title="Apply the customer's open credit balance as a line item on this draft" style={{ background: '#fff', border: '1px solid #cfe0d5', color: '#1f7a4d', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🧾 Apply credit ({money(openCredit)})</button>

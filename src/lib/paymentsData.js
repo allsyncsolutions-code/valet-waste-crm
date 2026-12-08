@@ -63,6 +63,14 @@ export const cancelScheduledSend = (id) =>
 export const chargeInvoice = (p) =>
   call({ action: 'charge_invoice', invoice_id: p.invoiceId, account_token: p.accountToken, expiration: p.expiration, cvn: p.cvn, name: p.name, account_zip: p.zip, address: p.address, save_card: !!p.saveCard, use_saved: !!p.useSaved })
 
+// ---- Refunds ----------------------------------------------------------------
+// Void/refund a Run-settled invoice. Omit amount for a full void of the whole
+// ticket (incl. surcharge); pass amount (dollars) for a partial refund. Staff-
+// only server-side; audit columns land on the invoice + activity feed, and the
+// payments webhook texts the team when Run confirms the refund.
+export const refundCharge = (invoiceId, { amount, reason } = {}) =>
+  call({ action: 'refund_charge', invoice_id: invoiceId, amount: amount ?? null, reason: reason || '' })
+
 // ---- Billing run (batch) ------------------------------------------------------
 // Staff-only batch run over a list of open invoice ids, processed ONE AT A TIME
 // server-side. Card on file → charge + receipt email; otherwise → send the
