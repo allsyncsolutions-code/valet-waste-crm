@@ -975,6 +975,11 @@ export default function Invoices({ app }) {
           <form onClick={(e) => e.stopPropagation()} onSubmit={submit} style={{ ...modal, width: 620 }}>
             <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 4 }}>{editId ? 'Edit invoice' : 'New invoice'}</div>
             <div style={{ fontSize: 12, color: '#7c8a82', marginBottom: 16 }}>Add line items — the total updates as you type.</div>
+            {editId && invoices.find((i) => i.id === editId)?.status === 'sent' && (
+              <div style={{ background: '#fdf3ec', border: '1px solid #ecc89a', borderRadius: 8, padding: '8px 10px', fontSize: 12, color: '#8a6320', marginBottom: 12 }}>
+                ℹ️ This invoice was already sent — saving updates it, and the customer’s pay link / any re-send shows the new version. If they already paid, use Refund instead.
+              </div>
+            )}
 
             <div style={twoCol}>
               <Field label="Customer *">
@@ -1498,7 +1503,7 @@ function InvoiceDetail({ inv, settings, paymentsOk, busy, onEdit, onMarkPaid, on
 
       {/* actions */}
       <div className="print-hide" style={{ display: 'flex', gap: 9, padding: '14px 22px', borderTop: '1px solid #f0f2ef', flexWrap: 'wrap' }}>
-        {inv.status === 'draft' && <button onClick={onEdit} disabled={busy} style={ghostBtn}>Edit</button>}
+        {(inv.status === 'draft' || inv.status === 'sent') && !inv.archivedAt && <button onClick={onEdit} disabled={busy} title={inv.status === 'sent' ? 'Edit and re-save — the customer’s pay link and any future re-send show the updated version' : undefined} style={ghostBtn}>Edit</button>}
         {inv.status === 'draft' && inv.items.length > 0 && <button onClick={onMerge} disabled={busy} title="Fold this draft's lines into another draft (or a new one) and void it — e.g. two drafts built up for the same client" style={{ background: '#fff', border: '1px solid #cfe0d5', color: '#1f7a4d', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>⇲ Merge into…</button>}
         <button onClick={() => printInvoiceDoc(inv.number)} disabled={busy} title="Open the print dialog (paper or 'Save as PDF')" style={{ background: '#fff', border: '1px solid #cfe0d5', color: '#1f7a4d', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>🖨 Print</button>
         <button onClick={onDownloadPdf} disabled={busy} title="Download this invoice as a PDF file — no print dialog" style={{ background: '#fff', border: '1px solid #cfe0d5', color: '#1f7a4d', borderRadius: 9, padding: '10px 15px', fontSize: 13, fontWeight: 600, cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>{busy ? 'Building…' : '⬇ Download PDF'}</button>
