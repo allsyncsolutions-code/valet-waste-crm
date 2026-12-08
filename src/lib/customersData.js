@@ -510,7 +510,7 @@ export async function savePin(id, lat, lng) {
 
 export async function updateProperty(id, patch) {
   const fields = {}
-  for (const k of ['code', 'name', 'address', 'service', 'notes', 'price', 'tech_pay', 'pickup_days', 'pickup_frequency', 'needs_review', 'paused']) {
+  for (const k of ['code', 'name', 'address', 'service', 'notes', 'price', 'tech_pay', 'pickup_days', 'pickup_frequency', 'needs_review', 'paused', 'paused_until']) {
     if (patch[k] !== undefined) fields[k] = patch[k]
   }
   if (patch.pickup_start_date !== undefined) fields.pickup_start_date = patch.pickup_start_date || null
@@ -559,4 +559,97 @@ export function subscribeCustomers(cb) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'properties' }, cb)
     .subscribe()
   return () => supabase.removeChannel(channel)
+}
+
+// ---- Pauses (temporary + permanent) ----------------------------------------
+// Pausing from the client record must behave exactly like the dispatch-ai
+// pause: flip the flag AND pull the address's pending (never checked-in) stops
+// off every already-built route for today forward — otherwise the address
+// rides today's route until tomorrow's rebuild. Resuming clears the flag and
+// any resume date; the address rejoins route builds on its pickup days.
+
+const localToday = () => {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+async function pullPendingStopsFor(propId) {
+  const today = localToday()
+  const { data: routes, error: rErr } = await supabase
+    .from('routes').select('id').gte('service_date', today)
+  if (rErr) throw rErr
+  if (!routes?.length) return 0
+  let pulled = 0
+  for (const r of routes) {
+    const { data: stops, error: sErr } = await supabase
+      .from('route_stops').select('id')
+      .eq('route_id', r.id).eq('property_id', propId)
+      .eq('status', 'pending').is('check_in', null)
+    if (sErr) throw sErr
+    if (stops?.length) {
+      const { error: dErr } = await supabase.from('route_stops').delete().in('id', stops.map((s) => s.id))
+      if (dErr) throw dErr
+      pulled += stops.length
+    }
+  }
+  return pulled
+}
+
+// Pause an address. until: 'YYYY-MM-DD' = temporary (auto-resumes that morning
+// on the daily tick), null/undefined = permanent. Returns stops pulled.
+export async function pauseProperty(id, { until = null } = {}) {
+  const { error } = await supabase.from('properties')
+    .update({ paused: true, paused_until: until || null }).eq('id', id)
+  if (error) throw error
+  const pulled = await pullPendingStopsFor(id)
+  logActivity({
+    type: 'property_updated',
+    summary: until
+      ? `Address paused until ${until} (${pulled} stop${pulled === 1 ? '' : 's'} pulled off routes)`
+      : `Address paused permanently (${pulled} stop${pulled === 1 ? '' : 's'} pulled off routes)`,
+    entityType: 'property', entityId: id,
+  })
+  return pulled
+}
+
+export async function resumeProperty(id) {
+  const { error } = await supabase.from('properties')
+    .update({ paused: false, paused_until: null }).eq('id', id)
+  if (error) throw error
+  logActivity({ type: 'property_updated', summary: 'Address resumed — back on route builds for its pickup days', entityType: 'property', entityId: id })
+}
+
+// ---- Extra contact points (phones / emails) --------------------------------
+export async function loadContacts(customerId) {
+  const { data, error } = await supabase
+    .from('customer_contacts').select('*')
+    .eq('customer_id', customerId).order('created_at', { ascending: true })
+  if (error) throw error
+  return data || []
+}
+
+export async function addContact(customerId, { kind, value, notify = true, label = null }) {
+  const clean = String(value || '').trim()
+  if (!['phone', 'email'].includes(kind)) throw new Error('Contact must be a phone or an email.')
+  if (kind === 'phone' && clean.replace(/\D/g, '').length < 10) throw new Error('Enter a full phone number with area code.')
+  if (kind === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) throw new Error('Enter a valid email address.')
+  const { data, error } = await supabase
+    .from('customer_contacts')
+    .upsert({ customer_id: customerId, kind, value: clean, notify: !!notify, label }, { onConflict: 'customer_id,kind,value' })
+    .select()
+  if (error) throw error
+  logActivity({ type: 'customer_updated', summary: `Added ${kind} contact ${clean}`, entityType: 'customer', entityId: customerId })
+  return data?.[0]
+}
+
+export async function setContactNotify(contactId, notify) {
+  const { error } = await supabase.from('customer_contacts')
+    .update({ notify: !!notify }).eq('id', contactId)
+  if (error) throw error
+}
+
+export async function removeContact(customerId, contactId) {
+  const { error } = await supabase.from('customer_contacts')
+    .delete().eq('id', contactId).eq('customer_id', customerId)
+  if (error) throw error
 }

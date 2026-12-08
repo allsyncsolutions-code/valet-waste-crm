@@ -408,6 +408,23 @@ async function sendPlainCustomerEmail(to: string, subject: string, text: string,
   await logEmail({ ...base, status: "sent" })
 }
 
+// Temporary pauses (mig 0088): a property paused with paused_until <= today
+// auto-resumes on this tick — before the route build below runs, so a resumed
+// address lands back on today's route if today is one of its pickup days.
+// Runs at the top of every auto-build (the 7:30 AM ET daily tick) and via the
+// `resume_due_pauses` one-shot action.
+async function resumeDuePauses(): Promise<string> {
+  const today = etToday()
+  const due = await sbGet(`properties?paused=eq.true&paused_until=lte.${today}&select=id,paused_until&limit=500`)
+  if (!due.length) return "No pauses due to resume."
+  const ids = due.map((p: any) => p.id)
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100).map((id: string) => enc(String(id))).join(",")
+    await sbPatch(`properties?id=in.(${chunk})`, { paused: false, paused_until: null })
+  }
+  return `Resumed ${ids.length} address${ids.length === 1 ? "" : "es"} (temporary pause ended ${today}) — back on their pickup-day routes.`
+}
+
 // Auto-build the coming week's routes: for each of the next 8 days, for each
 // route code that ran on the same weekday in the last 6 weeks, create the
 // day's route if it doesn't exist yet and copy that source route's stops —
@@ -424,6 +441,10 @@ async function runAutoBuildRoutes(): Promise<string> {
   const today = etToday()
   const horizon = addDays(today, 7)
   const lookback = addDays(today, -42)
+
+  // Temporary pauses whose resume date has arrived come back first — before
+  // any route copying — so they ride today if today is a pickup day.
+  const resumed = await resumeDuePauses()
 
   // Source candidates (recent same-weekday routes) + what's already scheduled.
   const recent = await sbGet(
@@ -517,9 +538,9 @@ async function runAutoBuildRoutes(): Promise<string> {
       `Auto-built ${created.length} route${created.length === 1 ? "" : "s"} for the coming week`,
     )
   }
-  return created.length
+  return `${resumed} · ` + (created.length
     ? `Built ${created.length} route(s), ${stopsAdded} stops: ${created.join(", ")}.`
-    : "Nothing to build — the coming week's routes already exist."
+    : "Nothing to build — the coming week's routes already exist.")
 }
 
 async function runServiceReminders(auto: any): Promise<string> {
@@ -1556,6 +1577,11 @@ Deno.serve(async (req) => {
   try {
     if (action === "scheduled_sends") {
       const result = await runScheduledInvoiceSends()
+      return json({ ok: true, result })
+    }
+    if (action === "resume_due_pauses") {
+      // One-shot: resume every temporary pause whose date has arrived.
+      const result = await resumeDuePauses()
       return json({ ok: true, result })
     }
     if (action === "refresh_run_key") {

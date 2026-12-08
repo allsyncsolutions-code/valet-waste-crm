@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { MONO } from '../data.js'
-import { loadCustomers, createClient, updateCustomer, subscribeCustomers, attachTag, detachTag, deleteClient, loadProperties, addProperty, updateProperty, savePin, loadPropertyArchive, loadPropertyAddressIndex, countDuplicateProperties, findDuplicateProperties, mergeDuplicateGroup, loadPropertiesByIds, countPropertiesByCustomer, deleteProperty, sendPortalInvite, loadClientFieldActivity, loadClientPortalRequests, loadClientNotes, addClientNote, deleteClientNote, loadPropertyMatchIndex } from '../lib/customersData.js'
+import { loadCustomers, createClient, updateCustomer, subscribeCustomers, attachTag, detachTag, deleteClient, loadProperties, addProperty, updateProperty, savePin, loadPropertyArchive, loadPropertyAddressIndex, countDuplicateProperties, findDuplicateProperties, mergeDuplicateGroup, loadPropertiesByIds, countPropertiesByCustomer, deleteProperty, sendPortalInvite, loadClientFieldActivity, loadClientPortalRequests, loadClientNotes, addClientNote, deleteClientNote, loadPropertyMatchIndex, pauseProperty, resumeProperty, loadContacts, addContact, setContactNotify, removeContact } from '../lib/customersData.js'
 import { findClientDuplicates } from '../lib/duplicateCheck.js'
 import { LEAD_SOURCES, leadSourceLabel } from '../lib/leadSources.js'
 import PinPicker from '../components/PinPicker.jsx'
@@ -117,6 +117,12 @@ export default function Clients({ app }) {
   const [lineFilter, setLineFilter] = useState('all') // all | waste | junk — one customer base, tagged by line (owner ask 2026-11-21)
   const [focusPropId, setFocusPropId] = useState(null) // property briefly highlighted when jumped to from Routes/Field
   const [pinProp, setPinProp] = useState(null) // property whose pin is being set manually
+  const [pauseProp, setPauseProp] = useState(null) // property whose pause dialog is open
+  const [pauseMode, setPauseMode] = useState('permanent') // 'permanent' | 'temporary'
+  const [pauseUntil, setPauseUntil] = useState('') // resume date for a temporary pause
+  const [contacts, setContacts] = useState([]) // extra phone/email points (customer_contacts)
+  const [contactBusy, setContactBusy] = useState(false)
+  const [newContact, setNewContact] = useState({ kind: 'phone', value: '', notify: true })
   const [propSearch, setPropSearch] = useState('') // filter within a client's addresses
   const propRowRefs = useRef({}) // propertyId → DOM node (for scroll-to-address)
 
@@ -213,6 +219,30 @@ export default function Clients({ app }) {
     return () => { alive = false }
   }, [selId])
 
+  // Extra contact points (phones/emails) with per-contact notify toggles.
+  useEffect(() => {
+    if (!selId) { setContacts([]); return }
+    let alive = true
+    loadContacts(selId).then((r) => { if (alive) setContacts(r) }).catch(() => { if (alive) setContacts([]) })
+    return () => { alive = false }
+  }, [selId])
+
+  async function onAddContact(e) {
+    e?.preventDefault()
+    if (!selId || contactBusy || !newContact.value.trim()) return
+    setContactBusy(true)
+    setErr(null)
+    try {
+      await addContact(selId, newContact)
+      setNewContact({ kind: 'phone', value: '', notify: true })
+      setContacts(await loadContacts(selId))
+    } catch (e2) {
+      setErr(e2.message || String(e2))
+    } finally {
+      setContactBusy(false)
+    }
+  }
+
   async function onUploadFiles(e) {
     const list = Array.from(e.target.files || [])
     e.target.value = ''
@@ -270,6 +300,12 @@ export default function Clients({ app }) {
       `${p.address || p.name || ''} ${p.service || ''} ${p.notes || ''} ${(p.pickup_days || []).map(daysLabel).join(' ')}`.toLowerCase().includes(q))
   }, [props, propSearch])
 
+  // Active addresses first; paused ones sink to their own grouped section at
+  // the bottom of the client record (owner request, 2026-12-08).
+  const groupedVisibleProps = useMemo(
+    () => [...visibleProps.filter((p) => !p.paused), ...visibleProps.filter((p) => p.paused)],
+    [visibleProps],
+  )
   // Save a manually dropped pin (PinPicker) and refresh the address list.
   async function savePropPin(pt) {
     if (!pinProp) return
@@ -589,13 +625,34 @@ export default function Clients({ app }) {
   }
 
   // Pause / resume a single address. Paused addresses keep all their history
-  // but are skipped by every route builder + the dashboard due-count.
-  async function togglePause(p) {
+  // but are skipped by every route builder + the dashboard due-count. Pausing
+  // ALSO pulls the address's pending stops off already-built routes today
+  // forward (same as the dispatch-ai pause) — not just future builds.
+  async function resumeProp(p) {
     if (pBusy) return
     setPBusy(true)
     setErr(null)
     try {
-      await updateProperty(p.id, { paused: !p.paused })
+      await resumeProperty(p.id)
+      setProps(await loadProperties(selId))
+    } catch (e) {
+      setErr(e.message || String(e))
+    } finally {
+      setPBusy(false)
+    }
+  }
+
+  async function confirmPause() {
+    if (!pauseProp || pBusy) return
+    if (pauseMode === 'temporary' && !pauseUntil) { setErr('Pick the date service should resume.'); return }
+    if (pauseMode === 'temporary' && pauseUntil <= todayStr()) { setErr('The resume date must be in the future — use Resume for same-day.'); return }
+    setPBusy(true)
+    setErr(null)
+    try {
+      await pauseProperty(pauseProp.id, { until: pauseMode === 'temporary' ? pauseUntil : null })
+      setPauseProp(null)
+      setPauseMode('permanent')
+      setPauseUntil('')
       setProps(await loadProperties(selId))
     } catch (e) {
       setErr(e.message || String(e))
@@ -811,6 +868,33 @@ export default function Clients({ app }) {
         />
       )
     })()}
+    {pauseProp && (
+      <div onClick={() => setPauseProp(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(21,32,27,.45)', zIndex: 60, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+        <div onClick={(e) => e.stopPropagation()} style={{ background: '#fff', borderRadius: 14, padding: '20px 22px', maxWidth: 420, width: '100%', boxShadow: '0 12px 40px rgba(0,0,0,.25)' }}>
+          <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 4 }}>Pause this address</div>
+          <div style={{ fontSize: 12.5, color: '#7c8a82', marginBottom: 14 }}>{pauseProp.address || pauseProp.name}</div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, padding: '7px 0', cursor: 'pointer' }}>
+            <input type="radio" checked={pauseMode === 'temporary'} onChange={() => setPauseMode('temporary')} />
+            Temporary — resume on a date
+          </label>
+          {pauseMode === 'temporary' && (
+            <div style={{ margin: '2px 0 6px 24px' }}>
+              <input type="date" value={pauseUntil} min={todayStr()} onChange={(e) => setPauseUntil(e.target.value)} style={{ ...inp, fontSize: 13, maxWidth: 190 }} />
+              <div style={{ fontSize: 11, color: '#9aa69e', marginTop: 4 }}>Service resumes that morning, back on its normal pickup schedule — nothing to re-enter.</div>
+            </div>
+          )}
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, padding: '7px 0', cursor: 'pointer' }}>
+            <input type="radio" checked={pauseMode === 'permanent'} onChange={() => setPauseMode('permanent')} />
+            Permanent — until someone hits Resume
+          </label>
+          <div style={{ fontSize: 11.5, color: '#9aa69e', margin: '8px 0 14px' }}>Either way the address keeps its history and drops off every route (including today's, if not yet serviced).</div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <button onClick={() => setPauseProp(null)} disabled={pBusy} style={{ background: '#fff', border: '1px solid #dde2dd', color: '#5d6b63', borderRadius: 8, padding: '7px 14px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+            <button onClick={confirmPause} disabled={pBusy || (pauseMode === 'temporary' && !pauseUntil)} style={{ background: '#8a6d1e', color: '#fff', border: 'none', borderRadius: 8, padding: '7px 16px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', opacity: pBusy || (pauseMode === 'temporary' && !pauseUntil) ? 0.6 : 1 }}>{pBusy ? 'Pausing…' : '⏸ Pause address'}</button>
+          </div>
+        </div>
+      </div>
+    )}
     <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1.25fr', gap: 18 }}>
       {/* list */}
       <div style={{ background: '#fff', border: '1px solid #e6eae6', borderRadius: 13, padding: 8 }}>
@@ -1037,6 +1121,40 @@ export default function Clients({ app }) {
             </div>
 
             <div style={{ background: '#fff', border: '1px solid #e6eae6', borderRadius: 13, padding: '18px 20px' }}>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>Contacts</div>
+              <div style={{ fontSize: 11.5, color: '#9aa69e', marginBottom: 10 }}>Extra phones/emails that get service notifications. The main phone/email above stays the billing contact — clients can also manage these in their portal.</div>
+              {!contacts.length ? (
+                <div style={{ fontSize: 12.5, color: '#9aa69e', marginBottom: 8 }}>No extra contacts yet.</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', marginBottom: 10 }}>
+                  {contacts.map((c) => (
+                    <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '6px 0', borderBottom: '1px solid #f1f3f0' }}>
+                      <span style={{ flex: 'none', fontFamily: MONO, fontSize: 9.5, fontWeight: 700, color: c.kind === 'phone' ? '#155e9c' : '#1f7a4d', background: c.kind === 'phone' ? '#e8f0fa' : '#e7f1eb', padding: '2px 6px', borderRadius: 5, letterSpacing: '.04em' }}>{c.kind.toUpperCase()}</span>
+                      <span style={{ fontSize: 13, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={c.value}>{c.value}</span>
+                      <label style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: '#5d6b63', cursor: 'pointer' }} title="Receive arrival/complete notifications">
+                        <input type="checkbox" checked={!!c.notify} disabled={contactBusy} onChange={(e) => setContactNotify(c.id, e.target.checked).then(() => loadContacts(selId).then(setContacts).catch(() => {}))} />
+                        Notify
+                      </label>
+                      <button onClick={() => removeContact(selId, c.id).then(() => loadContacts(selId).then(setContacts).catch(() => {}))} disabled={contactBusy} title="Remove this contact" style={{ flex: 'none', background: 'none', border: 'none', color: '#c0492f', fontSize: 12, fontWeight: 600, cursor: 'pointer', padding: '0 2px' }}>✕</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <form onSubmit={onAddContact} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                <select value={newContact.kind} onChange={(e) => setNewContact({ ...newContact, kind: e.target.value })} style={{ ...inp, fontSize: 12.5, width: 'auto', padding: '6px 8px' }}>
+                  <option value="phone">Phone</option>
+                  <option value="email">Email</option>
+                </select>
+                <input value={newContact.value} onChange={(e) => setNewContact({ ...newContact, value: e.target.value })} placeholder={newContact.kind === 'phone' ? '(904) 555-0100' : 'name@email.com'} style={{ ...inp, fontSize: 12.5, flex: 1, minWidth: 150 }} />
+                <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: '#5d6b63', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={!!newContact.notify} onChange={(e) => setNewContact({ ...newContact, notify: e.target.checked })} />
+                  Notify
+                </label>
+                <button type="submit" disabled={contactBusy || !newContact.value.trim()} style={{ flex: 'none', background: '#1f7a4d', color: '#fff', border: 'none', borderRadius: 8, padding: '7px 12px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', opacity: contactBusy || !newContact.value.trim() ? 0.6 : 1 }}>{contactBusy ? 'Adding…' : '+ Add'}</button>
+              </form>
+            </div>
+
+            <div style={{ background: '#fff', border: '1px solid #e6eae6', borderRadius: 13, padding: '18px 20px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'space-between', marginBottom: 12 }}>
                 <div style={{ fontWeight: 700, fontSize: 14 }}>Invoices {clientInvoices.length ? <span style={{ color: '#7c8a82', fontWeight: 500, fontSize: 12.5 }}>· {clientInvoices.length}</span> : null}</div>
                 <button onClick={newInvoiceForClient} title="Create an invoice for this client — opens the Invoices page pre-filled with their name, rate and service" style={{ flex: 'none', background: '#1f7a4d', color: '#fff', border: 'none', borderRadius: 8, padding: '7px 12px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}>+ New invoice</button>
@@ -1137,8 +1255,10 @@ export default function Clients({ app }) {
                   <div style={{ fontSize: 12.5, color: '#9aa69e', padding: '6px 0 2px' }}>No addresses match “{propSearch.trim()}”.</div>
                 )}
                 <div style={{ maxHeight: 360, overflowY: 'auto', margin: '0 -6px' }}>
-                      {visibleProps.map((p) => {
+                      {groupedVisibleProps.map((p, idx) => {
                         const flashing = focusPropId === p.id
+                        // A gold section header row sits above the first paused address.
+                        const showPausedHeader = p.paused && (idx === 0 || !groupedVisibleProps[idx - 1].paused)
                         // Archive rows passing the current text + date-range filters.
                         const aq = archQ.trim().toLowerCase()
                         const archList = archPid === p.id
@@ -1154,6 +1274,11 @@ export default function Clients({ app }) {
                           : []
                         return (
                     <div key={p.id} ref={(el) => { if (el) propRowRefs.current[p.id] = el }} style={{ padding: '8px 6px', borderTop: '1px solid #f1f3f0', background: flashing ? '#eef7f1' : 'transparent', boxShadow: flashing ? 'inset 3px 0 0 #1f7a4d' : 'none', transition: 'background .25s' }}>
+                      {showPausedHeader && (
+                        <div style={{ fontFamily: MONO, fontSize: 10, fontWeight: 800, letterSpacing: '.08em', color: '#8a6d1e', padding: '2px 2px 6px' }}>
+                          ⏸ PAUSED ADDRESSES — {groupedVisibleProps.filter((x) => x.paused).length} OFF ALL ROUTES
+                        </div>
+                      )}
                       {editPid === p.id ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                           <input value={editP.address} onChange={(e) => setEditP({ ...editP, address: e.target.value })} style={{ ...inp, fontSize: 13 }} placeholder="Full address, City Zip" />
@@ -1215,7 +1340,9 @@ export default function Clients({ app }) {
                                 <span title={`Doesn't route until its start date — ${fmtDay(p.pickup_start_date)}`} style={{ fontSize: 11, fontWeight: 700, fontFamily: MONO, color: '#155e9c', background: '#e8f0fa', padding: '2px 8px', borderRadius: 6 }}>starts {fmtDay(p.pickup_start_date)}</span>
                               )}
                               {p.paused && (
-                                <span style={{ fontSize: 11, fontWeight: 700, fontFamily: MONO, color: '#8a6d1e', background: '#f6efdd', padding: '2px 8px', borderRadius: 6, letterSpacing: '.03em' }}>⏸ Paused · off routes</span>
+                                <span style={{ fontSize: 11, fontWeight: 700, fontFamily: MONO, color: '#8a6d1e', background: '#f6efdd', padding: '2px 8px', borderRadius: 6, letterSpacing: '.03em' }}>
+                                  {p.paused_until ? `⏸ Paused · resumes ${fmtDay(p.paused_until)}` : '⏸ Paused · off routes'}
+                                </span>
                               )}
                             </div>
                             <div style={{ fontSize: 10.5, color: '#9aa69e', marginTop: 3 }}>
@@ -1227,7 +1354,7 @@ export default function Clients({ app }) {
                           <button onClick={() => toggleArchive(p)} disabled={archBusy && archPid === p.id} title="Every check-in, skip, photo and change for this address — searchable" style={{ flex: 'none', background: 'none', border: 'none', color: '#5d6b63', fontSize: 12, fontWeight: 600, cursor: 'pointer', padding: '0 2px' }}>{archPid === p.id ? 'Hide' : 'Archive'}</button>
                           <button onClick={() => setPinProp(p)} title={p.lat != null ? 'Move this address\'s map pin manually' : 'No map pin — set it manually by clicking the map'} style={{ flex: 'none', background: 'none', border: 'none', color: p.lat != null ? '#5d6b63' : '#c08a2e', fontSize: 12, fontWeight: 600, cursor: 'pointer', padding: '0 2px' }}>{p.lat != null ? 'Pin' : 'Set pin'}</button>
                           <button onClick={() => startEditProp(p)} style={{ flex: 'none', background: 'none', border: 'none', color: '#1f7a4d', fontSize: 12, fontWeight: 600, cursor: 'pointer', padding: '0 2px' }}>Edit</button>
-                          <button onClick={() => togglePause(p)} disabled={pBusy} title={p.paused ? 'Resume — put this address back on routes' : 'Pause — keep the address but skip it on all routes'} style={{ flex: 'none', background: 'none', border: 'none', color: p.paused ? '#1f7a4d' : '#8a6d1e', fontSize: 12, fontWeight: 600, cursor: 'pointer', padding: '0 2px', opacity: pBusy ? 0.6 : 1 }}>{p.paused ? 'Resume' : 'Pause'}</button>
+                          <button onClick={() => p.paused ? resumeProp(p) : setPauseProp(p)} disabled={pBusy} title={p.paused ? 'Resume — put this address back on routes' : 'Pause — keep the address but take it off every route (temporary or permanent)'} style={{ flex: 'none', background: 'none', border: 'none', color: p.paused ? '#1f7a4d' : '#8a6d1e', fontSize: 12, fontWeight: 600, cursor: 'pointer', padding: '0 2px', opacity: pBusy ? 0.6 : 1 }}>{p.paused ? 'Resume' : 'Pause'}</button>
                           <button onClick={() => delProp(p)} disabled={pBusy} title="Delete this address permanently" style={{ flex: 'none', background: 'none', border: 'none', color: '#c0492f', fontSize: 12, fontWeight: 600, cursor: 'pointer', padding: '0 2px', opacity: pBusy ? 0.6 : 1 }}>Delete</button>
                         </div>
                         {archPid === p.id && (

@@ -139,6 +139,28 @@ function render(tpl: string, vars: Record<string, string>): string {
   return String(tpl || "").replace(/\{(\w+)\}/g, (m, k) => (vars[k] != null ? vars[k] : m))
 }
 
+// Secondary contact points (mig 0088): extra phones/emails the client added
+// (in the CRM or their portal) that should ALSO get service notifications.
+// Best-effort fan-out — a secondary failure never blocks the primary notice
+// or burns the at-most-once claim, and each send is logged by the sms/email
+// fns like any other message.
+async function notifySecondaryContacts(cust: any, subject: string, body: string, smsAllowed: boolean, emailAllowed: boolean, sentBy?: string | null) {
+  try {
+    const r = await fetch(
+      `${SUPABASE_URL}/rest/v1/customer_contacts?customer_id=eq.${cust.id}&notify=eq.true&select=kind,value&limit=10`,
+      { headers: rest },
+    )
+    const contacts = await r.json()
+    if (!Array.isArray(contacts)) return
+    for (const c of contacts) {
+      try {
+        if (c.kind === "phone" && smsAllowed) await sendVia(String(c.value).trim(), body, cust.id, sentBy)
+        else if (c.kind === "email" && emailAllowed) await sendEmail(String(c.value).trim(), subject, body, cust)
+      } catch (e) { console.error("secondary contact notify failed", e) }
+    }
+  } catch (_e) { /* secondary fan-out never breaks the primary notice */ }
+}
+
 // Lazily mint the customer's opt-out bearer token (0052). Same model as
 // portal_share_token; only contacts who receive an email get one.
 async function getOptoutToken(cust: any): Promise<string | null> {
@@ -238,6 +260,7 @@ async function notifyComplete(stopId: string, sentBy?: string | null) {
   })
   const smsAllowed = cust.notify_sms !== false // client-managed channel (portal 🔔 card)
   const emailAllowed = cust.notify_email !== false
+  await notifySecondaryContacts(cust, "Your Valet Waste service is complete", body, smsAllowed, emailAllowed, sentBy)
 
   try {
     // Push-first (client request, 2026-09-11): a delivered app push REPLACES

@@ -16,6 +16,11 @@
 //                                  device's Expo push token for the customer
 //   unregister_push {token, push_token} → client sign-out drops the device token
 //   set_notify_prefs {token, sms?, push?, email?}
+//   add_contact {token, kind, value, notify?, label?} → client-managed extra
+//                                  phone/email contact point (deduped; re-add
+//                                  updates the notify flag)
+//   set_contact_notify {token, contact_id, notify} → per-contact toggle
+//   remove_contact {token, contact_id} → delete an extra contact point
 //                                  → client-managed notification channels;
 //                                  re-enabling texts clears the master opt-out
 //   setup_session {token, origin, consent} → returns Runner.js config
@@ -650,6 +655,11 @@ async function portalData(cust: any) {
   const credits = await sbGet(
     `credits?customer_id=eq.${cust.id}&status=eq.open&select=amount,reason,created_at`,
   )
+  // Extra contact points (mig 0088) — the client manages these themselves:
+  // secondary phones/emails that also receive service notifications.
+  const contacts = await sbGet(
+    `customer_contacts?customer_id=eq.${cust.id}&select=id,kind,value,notify,label,created_at&order=created_at.asc`,
+  )
   const creditBalance = (credits as any[]).reduce(
     (s: number, c: any) => s + Number(c.amount || 0), 0,
   )
@@ -674,6 +684,7 @@ async function portalData(cust: any) {
       terms: settings.invoice_terms || null,
     },
     customer: { name: cust.name, email: cust.email },
+    contacts: (contacts as any[]).map((c) => ({ id: c.id, kind: c.kind, value: c.value, notify: c.notify !== false, label: c.label || null })),
     slug: cust.portal_slug,
     properties: props.map((p: any) => ({
       id: p.id, name: p.name, address: p.address, service: p.service,
@@ -984,6 +995,50 @@ Deno.serve(async (req) => {
         } catch (_e) { /* tag cleanup is best-effort */ }
       }
       if (Object.keys(patch).length) await sbPatch(`customers?id=eq.${cust.id}`, patch)
+      return json({ ok: true })
+    }
+
+    if (action === "add_contact") {
+      // Client-managed extra contact point (mig 0088): a secondary phone or
+      // email that should also receive service notifications. Deduped per
+      // customer+kind+value — re-adding just updates the notify flag.
+      if (!token) return json({ error: "Not signed in." }, 401)
+      const cust = await customerFromToken(String(token))
+      if (!cust) return json({ error: "Session expired — sign in again." }, 401)
+      const kind = String(body.kind || "")
+      const value = String(body.value || "").trim()
+      if (!["phone", "email"].includes(kind)) return json({ error: "Contact must be a phone or an email." }, 400)
+      if (kind === "phone" && value.replace(/\D/g, "").length < 10) return json({ error: "Enter a full phone number with area code." }, 400)
+      if (kind === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return json({ error: "Enter a valid email address." }, 400)
+      const dup = await sbGet(`customer_contacts?customer_id=eq.${cust.id}&kind=eq.${kind}&value=eq.${enc(value)}&select=id`)
+      if (dup.length) {
+        await sbPatch(`customer_contacts?id=eq.${dup[0].id}`, { notify: body.notify !== false })
+        return json({ ok: true, id: dup[0].id, updated: true })
+      }
+      const row = await sbPost("customer_contacts", { customer_id: cust.id, kind, value, notify: body.notify !== false, label: body.label ? String(body.label).slice(0, 60) : null, source: "portal" })
+      return json({ ok: true, id: row?.[0]?.id || null })
+    }
+
+    if (action === "set_contact_notify") {
+      if (!token) return json({ error: "Not signed in." }, 401)
+      const cust = await customerFromToken(String(token))
+      if (!cust) return json({ error: "Session expired — sign in again." }, 401)
+      const contactId = String(body.contact_id || "")
+      if (!contactId) return json({ error: "Missing contact_id." }, 400)
+      // Ownership check: the contact must belong to this customer.
+      const row = (await sbGet(`customer_contacts?id=eq.${enc(contactId)}&customer_id=eq.${cust.id}&select=id`))[0]
+      if (!row) return json({ error: "Contact not found." }, 404)
+      await sbPatch(`customer_contacts?id=eq.${enc(contactId)}`, { notify: body.notify === true })
+      return json({ ok: true })
+    }
+
+    if (action === "remove_contact") {
+      if (!token) return json({ error: "Not signed in." }, 401)
+      const cust = await customerFromToken(String(token))
+      if (!cust) return json({ error: "Session expired — sign in again." }, 401)
+      const contactId = String(body.contact_id || "")
+      if (!contactId) return json({ error: "Missing contact_id." }, 400)
+      await sbDelete(`customer_contacts?id=eq.${enc(contactId)}&customer_id=eq.${cust.id}`)
       return json({ ok: true })
     }
 
