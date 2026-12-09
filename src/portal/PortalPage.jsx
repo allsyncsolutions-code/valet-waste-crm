@@ -546,6 +546,7 @@ function HomeTab({ data, nextPickup, pendingQuotes, excessCount, go, shared, onS
       </div>
 
       {!shared && <NotifyCard data={data} token={token} preview={preview} />}
+      {!shared && <ContactsCard data={data} token={token} preview={preview} />}
 
       {!shared && onJunk && (
         <button onClick={onJunk} style={{ ...btnPrimary, background: '#2f6db0', padding: '13px 0', fontSize: 14.5, borderRadius: 12 }}>🛻 Order a junk pickup</button>
@@ -622,6 +623,85 @@ function NotifyCard({ data, token, preview }) {
       {row('sms', '📱', 'Texts', 'Arrival & completion text messages')}
       {row('push', '🔔', 'App notifications', 'Alerts in the app — sign in once and allow notifications')}
       {row('email', '✉️', 'Email', 'Service and invoice emails')}
+      {err && <div style={{ color: '#c0492f', fontSize: 12, marginTop: 6 }}>Couldn't save — {err}</div>}
+    </div>
+  )
+}
+
+// Extra contact points (mig 0088) — secondary phones/emails that should also
+// get arrival/complete notifications. Clients add/remove them here; staff can
+// too, from the client record in the CRM.
+function ContactsCard({ data, token, preview }) {
+  const [contacts, setContacts] = useState(data.contacts || [])
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const [kind, setKind] = useState('phone')
+  const [value, setValue] = useState('')
+  const [notify, setNotify] = useState(true)
+
+  async function run(action, body, apply) {
+    if (preview || busy) return
+    setBusy(true)
+    setErr('')
+    try {
+      await portalApi({ action, token, ...body })
+      if (apply) setContacts(apply)
+      else {
+        const fresh = await portalApi({ action: 'data', token })
+        setContacts(fresh.contacts || [])
+      }
+    } catch (e) {
+      setErr(e.message || String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const add = (e) => {
+    e.preventDefault()
+    if (!value.trim()) return
+    const v = value.trim()
+    setContacts((cur) => {
+      const existing = cur.find((c) => c.kind === kind && c.value.toLowerCase() === v.toLowerCase())
+      if (existing) return cur.map((c) => (c.id === existing.id ? { ...c, notify } : c))
+      return [...cur, { id: `tmp-${Date.now()}`, kind, value: v, notify }]
+    })
+    run('add_contact', { kind, value: v, notify }, (cur) => cur.map((c) => (String(c.id).startsWith('tmp-') && c.value === v && c.kind === kind ? { ...c, id: c.id } : c)))
+    setValue('')
+    setNotify(true)
+  }
+
+  return (
+    <div style={card}>
+      <div style={{ fontWeight: 700, fontSize: 14 }}>👥 Additional contacts</div>
+      <div style={{ fontSize: 12, color: '#9aa69e', marginTop: 2, marginBottom: 6 }}>
+        Other phones or emails that should get service notifications — a spouse, office manager, or backup contact.
+      </div>
+      {contacts.map((c) => (
+        <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 0', borderTop: '1px solid #f0f2ef' }}>
+          <span style={{ flex: 'none', fontSize: 10, fontWeight: 800, color: c.kind === 'phone' ? '#155e9c' : '#1f7a4d', background: c.kind === 'phone' ? '#e8f0fa' : '#e7f1eb', padding: '2px 7px', borderRadius: 5 }}>{c.kind === 'phone' ? 'PHONE' : 'EMAIL'}</span>
+          <span style={{ flex: 1, minWidth: 0, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.value}</span>
+          <button
+            onClick={() => run('set_contact_notify', { contact_id: c.id, notify: !c.notify }, (cur) => cur.map((x) => (x.id === c.id ? { ...x, notify: !x.notify } : x)))}
+            disabled={busy || preview}
+            style={{ flex: 'none', background: c.notify ? '#e7f1eb' : '#f0f2ef', color: c.notify ? GREEN : '#9aa69e', border: `1px solid ${c.notify ? '#cfe5d8' : '#e0e4e0'}`, borderRadius: 20, padding: '4px 11px', fontSize: 11.5, fontWeight: 700, cursor: preview ? 'default' : 'pointer', opacity: busy ? 0.6 : 1 }}
+          >{c.notify ? 'Notified' : 'Muted'}</button>
+          <button onClick={() => run('remove_contact', { contact_id: c.id }, (cur) => cur.filter((x) => x.id !== c.id))} disabled={busy || preview} title="Remove" style={{ flex: 'none', background: 'none', border: 'none', color: '#c0492f', fontSize: 13, fontWeight: 700, cursor: preview ? 'default' : 'pointer', opacity: busy ? 0.6 : 1 }}>✕</button>
+        </div>
+      ))}
+      {!contacts.length && <div style={{ fontSize: 12.5, color: '#9aa69e', padding: '6px 0', borderTop: '1px solid #f0f2ef' }}>No additional contacts yet.</div>}
+      <form onSubmit={add} style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
+        <select value={kind} onChange={(e) => setKind(e.target.value)} disabled={busy || preview} style={{ fontSize: 13, padding: '7px 8px', borderRadius: 8, border: '1px solid #dde2dd', background: '#fff' }}>
+          <option value="phone">Phone</option>
+          <option value="email">Email</option>
+        </select>
+        <input value={value} onChange={(e) => setValue(e.target.value)} placeholder={kind === 'phone' ? '(904) 555-0100' : 'name@email.com'} disabled={busy || preview} style={{ flex: 1, minWidth: 130, fontSize: 13, padding: '7px 10px', borderRadius: 8, border: '1px solid #dde2dd' }} />
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, color: '#5d6b63' }}>
+          <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} disabled={busy || preview} />
+          Notify
+        </label>
+        <button type="submit" disabled={busy || preview || !value.trim()} style={{ flex: 'none', background: GREEN, color: '#fff', border: 'none', borderRadius: 8, padding: '7px 13px', fontSize: 12.5, fontWeight: 700, cursor: preview ? 'default' : 'pointer', opacity: busy || !value.trim() ? 0.6 : 1 }}>{busy ? '…' : 'Add'}</button>
+      </form>
       {err && <div style={{ color: '#c0492f', fontSize: 12, marginTop: 6 }}>Couldn't save — {err}</div>}
     </div>
   )

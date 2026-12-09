@@ -395,6 +395,7 @@ const tools = [
         mark_reviewed: { type: "boolean", description: "True to clear the Needs review flag (property is now correct)." },
         needs_review: { type: "boolean", description: "True to flag this property for review. Ignored if mark_reviewed is set." },
         paused: { type: "boolean", description: "true PAUSES this address — pulls its pending stops off today's/future routes and keeps it off route builds until resumed. false resumes it. For a whole client use pause_properties." },
+        until: { type: "string", description: "With paused:true — 'YYYY-MM-DD' makes it a TEMPORARY pause that auto-resumes that morning back on its pickup schedule. Omit for a permanent pause." },
       },
     },
   },
@@ -430,7 +431,7 @@ const tools = [
   {
     name: "pause_properties",
     description:
-      "PAUSE or RESUME service for MANY addresses in one shot — selected by client, tag, or address text. Pausing marks the properties paused AND pulls their pending (never checked-in) stops off today's and future routes; paused addresses are skipped by every route build until resumed. Use for 'take all of Acme's addresses off the routes' or 'we no longer service <client>'. Nothing is deleted — addresses are kept and recoverable. Resume with paused:false (they rejoin route builds on their pickup days). For a SINGLE address use edit_property with paused.",
+      "PAUSE or RESUME service for MANY addresses in one shot — selected by client, tag, or address text. Pausing marks the properties paused AND pulls their pending (never checked-in) stops off today's and future routes; paused addresses are skipped by every route build until resumed. Pass until ('YYYY-MM-DD') with paused:true for a TEMPORARY pause that auto-resumes that morning back on the pickup schedule; omit it for permanent. Use for 'take all of Acme's addresses off the routes' or 'we no longer service <client>'. Nothing is deleted — addresses are kept and recoverable. Resume with paused:false (they rejoin route builds on their pickup days). For a SINGLE address use edit_property with paused.",
     input_schema: {
       type: "object",
       properties: {
@@ -439,6 +440,7 @@ const tools = [
         by_tag: { type: "string", description: "Tag name — addresses of clients carrying this tag." },
         address_contains: { type: "string", description: "Match addresses whose address or name contains this text." },
         paused: { type: "boolean", description: "true = pause (default). false = resume service." },
+        until: { type: "string", description: "With paused:true — 'YYYY-MM-DD' makes it a TEMPORARY pause that auto-resumes that morning. Omit for permanent." },
       },
       required: [],
     },
@@ -1802,6 +1804,8 @@ async function editProperty(a: any) {
   if (a.mark_reviewed === true) patch.needs_review = false
   else if (a.needs_review !== undefined) patch.needs_review = a.needs_review
   if (a.paused !== undefined) patch.paused = !!a.paused
+  if (a.paused === true) patch.paused_until = a.until ? String(a.until).slice(0, 10) : null
+  if (a.paused === false) patch.paused_until = null
   if (Object.keys(patch).length === 0) throw new Error("Nothing to change — specify a field to update or mark_reviewed.")
   const [row] = await sbPatch(`properties?id=eq.${enc(propId)}`, patch)
   if (!row) throw new Error("Property not found.")
@@ -1813,7 +1817,9 @@ async function editProperty(a: any) {
   }
   if (patch.paused === true) {
     out.stops_removed = await pullPendingStops([row.id])
-    out.note = "Paused — off today's and future routes until resumed (address kept)."
+    out.note = patch.paused_until
+      ? `Paused until ${patch.paused_until} — auto-resumes that morning back on its pickup schedule (address kept).`
+      : "Paused permanently — off today's and future routes until resumed (address kept)."
   } else if (patch.paused === false) {
     out.note = "Resumed — back on route builds for its pickup days."
   }
@@ -1890,10 +1896,11 @@ async function pauseProperties(a: any) {
   const ids = await resolvePropertyIds(a)
   const want = a.paused !== false // default: pause
   if (!ids.length) return { matched: 0, changed: 0, paused: want, stops_removed: 0 }
+  const until = want && a.until ? String(a.until).slice(0, 10) : null
   let changed = 0
   for (let i = 0; i < ids.length; i += 100) {
     const chunk = ids.slice(i, i + 100)
-    const rows = await sbPatch(`properties?id=in.(${chunk.join(",")})`, { paused: want })
+    const rows = await sbPatch(`properties?id=in.(${chunk.join(",")})`, { paused: want, paused_until: want ? until : null })
     changed += rows.length
   }
   const stopsRemoved = want ? await pullPendingStops(ids) : 0
@@ -1901,9 +1908,12 @@ async function pauseProperties(a: any) {
     matched: ids.length,
     changed,
     paused: want,
+    paused_until: until,
     stops_removed: stopsRemoved,
     note: want
-      ? "Paused — pulled off today's/future routes and skipped by route builds until resumed (addresses kept; checked-in stops untouched)."
+      ? until
+        ? `Paused until ${until} — auto-resumes that morning back on their pickup schedules (addresses kept; checked-in stops untouched).`
+        : "Paused permanently — pulled off today's/future routes and skipped by route builds until resumed (addresses kept; checked-in stops untouched)."
       : "Resumed — they rejoin route builds on their pickup days.",
   }
 }
